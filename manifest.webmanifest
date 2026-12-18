@@ -1,6 +1,6 @@
 {
-  "name": "Gaveta",
-  "short_name": "Gaveta",
+  "name": "Pastas Online",
+  "short_name": "Pastas",
   "description": "Seus documentos organizados em pastas, do seu jeito.",
   "start_url": "./",
   "scope": "./",

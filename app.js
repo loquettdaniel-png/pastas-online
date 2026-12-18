@@ -1,4 +1,4 @@
-/* Gaveta — seus documentos organizados em pastas. Tudo fica salvo neste aparelho. */
+/* Pastas Online — seus documentos organizados em pastas. Tudo fica salvo neste aparelho. */
 'use strict';
 (() => {
 const $ = s => document.querySelector(s);
@@ -13,16 +13,16 @@ const coll = new Intl.Collator('pt-BR', { numeric: true, sensitivity: 'base' });
 let S = { items: {}, set: { theme: 'auto', acc: ACCENTS[0], sort: 'nome' } };
 const idb = {
   db: null,
-  open() { return new Promise((res, rej) => { try { const r = indexedDB.open('gaveta', 1); r.onupgradeneeded = () => r.result.createObjectStore('kv'); r.onsuccess = () => res(this.db = r.result); r.onerror = () => rej(r.error); } catch (e) { rej(e); } }); },
+  open() { return new Promise((res, rej) => { try { const r = indexedDB.open('pastas-online', 1); r.onupgradeneeded = () => r.result.createObjectStore('kv'); r.onsuccess = () => res(this.db = r.result); r.onerror = () => rej(r.error); } catch (e) { rej(e); } }); },
   get(k) { return new Promise((res, rej) => { const q = this.db.transaction('kv').objectStore('kv').get(k); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); }); },
   put(k, v) { return new Promise((res, rej) => { const t = this.db.transaction('kv', 'readwrite'); t.objectStore('kv').put(v, k); t.oncomplete = res; t.onerror = () => rej(t.error); }); }
 };
 let saveT = null;
-const persist = () => { clearTimeout(saveT); saveT = null; const data = JSON.parse(JSON.stringify(S)); if (idb.db) idb.put('S', data).catch(() => {}); try { localStorage.setItem('gaveta', JSON.stringify(S)); } catch (e) {} };
+const persist = () => { clearTimeout(saveT); saveT = null; const data = JSON.parse(JSON.stringify(S)); if (idb.db) idb.put('S', data).catch(() => {}); try { localStorage.setItem('pastas-online', JSON.stringify(S)); } catch (e) {} };
 const save = () => { clearTimeout(saveT); saveT = setTimeout(persist, 300); };
 async function load() {
   try { await idb.open(); const v = await idb.get('S'); if (v && v.items) S = v; } catch (e) {}
-  if (!Object.keys(S.items).length) { try { const v = JSON.parse(localStorage.getItem('gaveta') || 'null'); if (v && v.items) S = v; } catch (e) {} }
+  if (!Object.keys(S.items).length) { try { const v = JSON.parse(localStorage.getItem('pastas-online') || 'null'); if (v && v.items) S = v; } catch (e) {} }
   S.set = Object.assign({ theme: 'auto', acc: ACCENTS[0], sort: 'nome' }, S.set || {});
   if (!S.seeded) seed();
   try { navigator.storage && navigator.storage.persist && navigator.storage.persist(); } catch (e) {}
@@ -49,7 +49,7 @@ function seed() {
   const prog = mk('folder', null, { name: 'Programação', color: '#3d5afe', icon: '💻' });
   const py = mk('folder', prog.id, { name: 'Python', color: '#22c55e', icon: '🐍' });
   mk('note', py.id, { name: 'Meu primeiro código', html: '<h2>Olá, mundo</h2><p>O primeiro programa em Python mostra uma mensagem na tela:</p><pre>print("Olá, mundo!")</pre><p>Para guardar um valor, use uma <b>variável</b>:</p><pre>nome = "Daniel"\nprint("Oi,", nome)</pre>' });
-  mk('note', null, { name: 'Comece aqui ✨', html: '<p>Bem-vindo à sua <b>Gaveta</b>! Aqui você escreve o que quiser, organizado em pastas.</p><h2>Como usar</h2><ul class="todo"><li>Toque no botão <b>+</b> para criar uma pasta ou um documento</li><li>Abra uma pasta e crie outras pastas dentro dela</li><li>Toque nos <b>⋯</b> para renomear, mudar a cor, mover ou apagar</li><li>Use a barra de baixo para títulos, listas, checklist e código</li></ul><blockquote>Tudo fica salvo neste aparelho, sozinho. Em Ajustes dá para baixar um backup.</blockquote>' });
+  mk('note', null, { name: 'Comece aqui ✨', html: '<p>Bem-vindo ao <b>Pastas Online</b>! Aqui você escreve o que quiser, organizado em pastas.</p><h2>Como usar</h2><ul class="todo"><li>Toque no botão <b>+</b> para criar uma pasta ou um documento</li><li>Abra uma pasta e crie outras pastas dentro dela</li><li>Toque nos <b>⋯</b> para renomear, mudar a cor, mover ou apagar</li><li>Use a barra de baixo para títulos, listas, checklist e código</li></ul><blockquote>Tudo fica salvo neste aparelho, sozinho. Em Ajustes dá para baixar um backup.</blockquote>' });
   for (const it of all()) it.text = toText(it.html || '');
   save();
 }
@@ -69,7 +69,7 @@ const IC = {
   trash: '<svg viewBox="0 0 24 24" width="20" height="20"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   home: '<svg viewBox="0 0 24 24" width="20" height="20"><path d="M4 11l8-7 8 7v9h-5v-6H9v6H4z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>',
   chev: '<svg viewBox="0 0 24 24" width="14" height="14"><path d="M9 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>',
-  logo: '<svg viewBox="0 0 24 24" width="20" height="20"><path d="M4 8.5A2.5 2.5 0 0 1 6.5 6h11A2.5 2.5 0 0 1 20 8.5v9a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 17.5z" fill="#fff" opacity=".95"/><path d="M4 12h16" stroke="currentColor" stroke-width="1.6" style="color:var(--acc)"/><rect x="9.5" y="9" width="5" height="1.8" rx=".9" fill="var(--acc)"/><rect x="9.5" y="14.5" width="5" height="1.8" rx=".9" fill="var(--acc)"/></svg>'
+  logo: '<svg viewBox="0 0 24 24" width="20" height="20"><path d="M3.5 8a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v1H3.5z" fill="#fff" opacity=".6"/><path d="M3.5 10.5a2 2 0 0 1 2-2h13a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z" fill="#fff"/><rect x="6.5" y="12.2" width="7" height="1.6" rx=".8" fill="var(--acc)"/><rect x="6.5" y="15" width="10" height="1.6" rx=".8" fill="var(--acc)" opacity=".6"/></svg>'
 };
 
 /* ---------- tema ---------- */
@@ -126,7 +126,7 @@ const emptyBox = (big, h, p, btns = '') => `<div class="empty"><div class="big">
 
 /* ---------- telas ---------- */
 function viewHome() {
-  bar(`<div class="brand"><i>${IC.logo}</i>Gaveta</div><span class="sp"></span><button class="ib bar-menu" data-go="/buscar" aria-label="Buscar">${IC.search}</button><button class="ib" data-a="settings" aria-label="Ajustes">${IC.gear}</button>`);
+  bar(`<div class="brand"><i>${IC.logo}</i>Pastas Online</div><span class="sp"></span><button class="ib bar-menu" data-go="/buscar" aria-label="Buscar">${IC.search}</button><button class="ib" data-a="settings" aria-label="Ajustes">${IC.gear}</button>`);
   const h = new Date().getHours(), hi = h < 5 ? 'Boa noite' : h < 12 ? 'Bom dia' : h < 18 ? 'Boa tarde' : 'Boa noite';
   const notes = all().filter(x => x.type === 'note' && alive(x)), folders = all().filter(x => x.type === 'folder' && alive(x));
   const favs = sorted(all().filter(x => x.fav && alive(x))), rec = notes.slice().sort((a, b) => b.updated - a.updated).slice(0, 3);
@@ -269,7 +269,7 @@ function renderSide() {
   const tree = (pid, dep) => sorted(kids(pid).filter(x => x.type === 'folder')).map(f => { const has = kids(f.id).some(x => x.type === 'folder'), op = open.has(f.id);
     return `<button class="nv ${curId === f.id ? 'cur' : ''}" data-go="/f/${f.id}" style="padding-left:${10 + dep * 16}px"><span class="tw ${op ? 'op' : ''}" data-tw="${f.id}" style="visibility:${has ? 'visible' : 'hidden'}">${IC.chev}</span>${fold(f, 22)}<span>${esc(nm(f))}</span></button>${has && op ? tree(f.id, dep + 1) : ''}`; }).join('');
   const tr = all().filter(x => x.trashed).length;
-  $('#side').innerHTML = `<div class="brand"><i>${IC.logo}</i>Gaveta</div><div class="nav"><button class="nv ${!r.a ? 'cur' : ''}" data-go="/">${IC.home}<span>Início</span></button><button class="nv ${r.a === 'buscar' ? 'cur' : ''}" data-go="/buscar">${IC.search}<span>Buscar</span></button><button class="nv ${r.a === 'lixeira' ? 'cur' : ''}" data-go="/lixeira">${IC.trash}<span>Lixeira${tr ? ` <span class="cnt">${tr}</span>` : ''}</span></button></div>
+  $('#side').innerHTML = `<div class="brand"><i>${IC.logo}</i>Pastas Online</div><div class="nav"><button class="nv ${!r.a ? 'cur' : ''}" data-go="/">${IC.home}<span>Início</span></button><button class="nv ${r.a === 'buscar' ? 'cur' : ''}" data-go="/buscar">${IC.search}<span>Buscar</span></button><button class="nv ${r.a === 'lixeira' ? 'cur' : ''}" data-go="/lixeira">${IC.trash}<span>Lixeira${tr ? ` <span class="cnt">${tr}</span>` : ''}</span></button></div>
     <div class="side-h">Pastas</div><div class="nav">${tree(null, 0) || '<span style="padding:6px 12px;color:var(--ink3);font-size:13px;font-weight:600">Nenhuma pasta</span>'}</div><span class="sp"></span><button class="nv" data-a="settings">${IC.gear}<span>Ajustes</span></button>`;
 }
 addEventListener('resize', () => { clearTimeout(renderSide.t); renderSide.t = setTimeout(renderSide, 150); });
@@ -334,20 +334,20 @@ const newNote = p => { const n = mk('note', p); go('/n/' + n.id); };
 /* ---------- ajustes e backup ---------- */
 function settings() {
   const notes = all().filter(x => x.type === 'note' && !x.trashed).length, size = new Blob([JSON.stringify(S)]).size;
-  sheet(`<h3>Ajustes</h3><p class="sub">Deixe a Gaveta do seu jeito</p>
+  sheet(`<h3>Ajustes</h3><p class="sub">Deixe o Pastas Online do seu jeito</p>
     <span class="lbl">Tema</span><div class="seg" data-g="theme">${[['auto', 'Automático'], ['light', 'Claro'], ['dark', 'Escuro']].map(([k, l]) => `<button data-v="${k}" aria-pressed="${S.set.theme === k}">${l}</button>`).join('')}</div>
     <span class="lbl">Cor principal</span><div class="swatches">${ACCENTS.map(c => `<button class="sw" style="--c:${c}" data-acc="${c}" aria-pressed="${c === S.set.acc}"></button>`).join('')}</div>
     <span class="lbl">Ordenar por</span><div class="seg" data-g="sort">${[['nome', 'Nome (A–Z)'], ['recentes', 'Mais recentes']].map(([k, l]) => `<button data-v="${k}" aria-pressed="${S.set.sort === k}">${l}</button>`).join('')}</div>
-    <span class="lbl">Seus dados</span><div class="acts">${act('backup', '💾', 'Baixar backup', 'Guarde uma cópia de tudo em um arquivo')}${act('restore', '📥', 'Restaurar backup', 'Abrir um arquivo de backup da Gaveta')}${act('trash', '🧺', 'Lixeira', plural(all().filter(x => x.trashed).length, 'item', 'itens'))}</div>
+    <span class="lbl">Seus dados</span><div class="acts">${act('backup', '💾', 'Baixar backup', 'Guarde uma cópia de tudo em um arquivo')}${act('restore', '📥', 'Restaurar backup', 'Abrir um arquivo de backup do Pastas Online')}${act('trash', '🧺', 'Lixeira', plural(all().filter(x => x.trashed).length, 'item', 'itens'))}</div>
     <p class="sub" style="margin-top:12px">${plural(notes, 'documento', 'documentos')} · ${(size / 1024).toFixed(size > 10240 ? 0 : 1)} KB · salvo só neste aparelho</p>
-    <p class="foot" style="margin-top:8px">Gaveta · Feito por Daniel Loquetti</p><input type="file" accept=".json,application/json" hidden>`, (sh, close) => {
+    <p class="foot" style="margin-top:8px">Pastas Online · Feito por Daniel Loquetti</p><input type="file" accept=".json,application/json" hidden>`, (sh, close) => {
     sh.addEventListener('click', e => { const sg = e.target.closest('.seg button'); if (sg) { const g = sg.parentNode.dataset.g; S.set[g] = sg.dataset.v; sg.parentNode.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x === sg)); save(); applyTheme(); render(); return; }
       const ac = e.target.closest('[data-acc]'); if (ac) { S.set.acc = ac.dataset.acc; sh.querySelectorAll('[data-acc]').forEach(x => x.setAttribute('aria-pressed', x === ac)); save(); applyTheme(); return; }
       const b = e.target.closest('[data-a]'); if (!b) return;
-      if (b.dataset.a === 'backup') { const d = new Date(); download(`gaveta-backup-${d.toISOString().slice(0, 10)}.json`, JSON.stringify({ app: 'gaveta', v: 1, saved: Date.now(), items: S.items, set: S.set }), 'application/json'); toast('Backup baixado'); }
+      if (b.dataset.a === 'backup') { const d = new Date(); download(`pastas-online-backup-${d.toISOString().slice(0, 10)}.json`, JSON.stringify({ app: 'pastas-online', v: 1, saved: Date.now(), items: S.items, set: S.set }), 'application/json'); toast('Backup baixado'); }
       if (b.dataset.a === 'restore') sh.querySelector('input[type=file]').click();
       if (b.dataset.a === 'trash') { close(); go('/lixeira'); } });
-    sh.querySelector('input[type=file]').onchange = async e => { const f = e.target.files[0]; if (!f) return; try { const d = JSON.parse(await f.text()); if (d.app !== 'gaveta' || !d.items) throw 0; close(); confirmBox('Restaurar backup?', `O backup tem ${Object.values(d.items).filter(x => x.type === 'note').length} documentos. Tudo o que está na Gaveta agora será trocado por ele.`, 'Restaurar', () => { S.items = clean(d.items); S.set = Object.assign(S.set, d.set || {}); S.seeded = true; persist(); applyTheme(); go('/'); toast('Backup restaurado'); }); } catch (err) { toast('Esse arquivo não é um backup da Gaveta'); } };
+    sh.querySelector('input[type=file]').onchange = async e => { const f = e.target.files[0]; if (!f) return; try { const d = JSON.parse(await f.text()); if ((d.app !== 'pastas-online' && d.app !== 'gaveta') || !d.items) throw 0; close(); confirmBox('Restaurar backup?', `O backup tem ${Object.values(d.items).filter(x => x.type === 'note').length} documentos. Tudo o que está na Gaveta agora será trocado por ele.`, 'Restaurar', () => { S.items = clean(d.items); S.set = Object.assign(S.set, d.set || {}); S.seeded = true; persist(); applyTheme(); go('/'); toast('Backup restaurado'); }); } catch (err) { toast('Esse arquivo não é um backup do Pastas Online'); } };
   });
 }
 function confirmBox(t, p, ok, fn, red = false) { sheet(`<h3>${t}</h3><p class="sub" style="font-size:15px;line-height:1.5">${p}</p><div class="brow"><button class="btn ghost" data-close>Cancelar</button><button class="btn ${red ? 'red' : ''} ok">${ok}</button></div>`, (sh, close) => { sh.querySelector('.ok').onclick = () => { close(); fn(); }; }); }

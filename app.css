@@ -1,4 +1,4 @@
-/* Gaveta — documentos organizados em pastas */
+/* Pastas Online — documentos organizados em pastas */
 :root{
   --acc:#3d5afe; --acc2:color-mix(in srgb,var(--acc) 14%,transparent); --acc3:color-mix(in srgb,var(--acc) 8%,transparent);
   --bg:#f5f3ee; --bg2:#ece9e1; --card:#ffffff; --ink:#1c1b20; --ink2:#5d5b66; --ink3:#9a98a3; --line:#e4e0d6; --line2:#d6d1c4;
