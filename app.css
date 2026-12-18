@@ -217,3 +217,28 @@ body.editing #toast{bottom:calc(76px + var(--bot))}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 .fcard,.dcard{user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
 @media (min-width:980px){#bar .brand{visibility:hidden}}
+
+/* ---------- senha ---------- */
+.pinbox.page{display:flex;justify-content:center;padding:6px 0 30px}
+.lockv{display:flex;flex-direction:column;align-items:center;text-align:center;width:100%;max-width:340px;margin:0 auto}
+.lk-ic{margin:8px 0 6px;filter:drop-shadow(0 10px 18px color-mix(in srgb,var(--acc) 25%,transparent))}
+.lockv h2{margin:6px 0 2px;font-size:22px;font-weight:800;letter-spacing:-.4px}
+.lk-sub{margin:0;color:var(--ink2);font-weight:600;font-size:14px;min-height:20px}
+.dots{display:flex;gap:18px;margin:22px 0 6px}
+.dots i{width:16px;height:16px;border-radius:50%;border:2px solid var(--line2);transition:background .12s,border-color .12s,transform .12s}
+.dots i.on{background:var(--acc);border-color:var(--acc);transform:scale(1.08)}
+.dots.shake{animation:shk .42s}
+@keyframes shk{20%,60%{transform:translateX(-10px)}40%,80%{transform:translateX(10px)}}
+.lk-err{margin:4px 0 8px;min-height:20px;color:#e5484d;font-weight:700;font-size:13.5px}
+.pad{display:grid;grid-template-columns:repeat(3,76px);gap:14px 22px;justify-content:center;margin-top:4px}
+.pad button{width:76px;height:76px;border-radius:50%;font-size:28px;font-weight:600;color:var(--ink);background:var(--card);box-shadow:0 1px 0 var(--line),0 0 0 1px var(--line);display:grid;place-items:center;transition:transform .08s,background .15s;-webkit-tap-highlight-color:transparent}
+.pad button:active{transform:scale(.92);background:color-mix(in srgb,var(--acc) 18%,var(--card))}
+.pad .pk-s,.pad [data-k=b]{background:none;box-shadow:none;font-size:15px;font-weight:700;color:var(--ink2)}
+.lk-note{margin:18px 0 0;color:var(--ink3);font-size:12.5px;font-weight:600;max-width:280px;line-height:1.45}
+.lk-note:empty{display:none}
+.sheet .pinbox{padding:4px 0 6px}
+.sheet .pad{grid-template-columns:repeat(3,70px);gap:12px 20px}.sheet .pad button{width:70px;height:70px}
+.lockbtn{font-size:18px}
+.lk-ic{display:flex}.lk-ic .fold{display:block}
+body.locked #fab{display:none}
+.pinbox.page .pad{grid-template-columns:repeat(3,70px);gap:12px 24px}.pinbox.page .pad button{width:70px;height:70px}
