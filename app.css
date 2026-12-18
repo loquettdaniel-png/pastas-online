@@ -31,6 +31,7 @@ svg{display:block}
 .ib:hover{background:var(--bg2)} .ib:active{transform:scale(.94)}
 .ib.on{color:#f5a524}
 .brand{display:flex;align-items:center;gap:10px;font-weight:800;font-size:19px;letter-spacing:-.3px}
+.brand .bn{display:flex;flex-direction:column;line-height:1.1}.brand small{font-size:11px;font-weight:600;letter-spacing:0;color:var(--ink3);margin-top:2px}
 .brand i{width:34px;height:34px;border-radius:11px;display:grid;place-items:center;background:linear-gradient(140deg,var(--acc),color-mix(in srgb,var(--acc) 60%,#12b5a6));box-shadow:0 6px 14px -6px var(--acc)}
 .bt{flex:1;min-width:0;font-weight:700;font-size:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .sp{flex:1}

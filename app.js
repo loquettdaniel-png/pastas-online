@@ -18,7 +18,7 @@ const idb = {
   put(k, v) { return new Promise((res, rej) => { const t = this.db.transaction('kv', 'readwrite'); t.objectStore('kv').put(v, k); t.oncomplete = res; t.onerror = () => rej(t.error); }); }
 };
 let saveT = null;
-const persist = () => { clearTimeout(saveT); saveT = null; const data = JSON.parse(JSON.stringify(S)); if (idb.db) idb.put('S', data).catch(() => {}); try { localStorage.setItem('pastas-online', JSON.stringify(S)); } catch (e) {} };
+const persist = () => { clearTimeout(saveT); saveT = null; const json = JSON.stringify(S); if (idb.db) idb.put('S', JSON.parse(json)).catch(() => {}); try { localStorage.setItem('pastas-online', json); } catch (e) {} };
 const save = () => { clearTimeout(saveT); saveT = setTimeout(persist, 300); };
 async function load() {
   try { await idb.open(); const v = await idb.get('S'); if (v && v.items) S = v; } catch (e) {}
@@ -126,7 +126,7 @@ const emptyBox = (big, h, p, btns = '') => `<div class="empty"><div class="big">
 
 /* ---------- telas ---------- */
 function viewHome() {
-  bar(`<div class="brand"><i>${IC.logo}</i>Pastas Online</div><span class="sp"></span><button class="ib bar-menu" data-go="/buscar" aria-label="Buscar">${IC.search}</button><button class="ib" data-a="settings" aria-label="Ajustes">${IC.gear}</button>`);
+  bar(`<div class="brand"><i>${IC.logo}</i><span class="bn">Pastas Online<small>Criado por Daniel Loquetti</small></span></div><span class="sp"></span><button class="ib bar-menu" data-go="/buscar" aria-label="Buscar">${IC.search}</button><button class="ib" data-a="settings" aria-label="Ajustes">${IC.gear}</button>`);
   const h = new Date().getHours(), hi = h < 5 ? 'Boa noite' : h < 12 ? 'Bom dia' : h < 18 ? 'Boa tarde' : 'Boa noite';
   const notes = all().filter(x => x.type === 'note' && alive(x)), folders = all().filter(x => x.type === 'folder' && alive(x));
   const favs = sorted(all().filter(x => x.fav && alive(x))), rec = notes.slice().sort((a, b) => b.updated - a.updated).slice(0, 3);
@@ -137,7 +137,7 @@ function viewHome() {
   if (rec.length) o += `<section class="sec"><div class="sh"><h2>Editados por último</h2></div><div class="dlist">${rec.map(x => dcard(x, { path: true })).join('')}</div></section>`;
   o += `<section class="sec"><div class="sh"><h2>Minhas pastas</h2><button data-a="newfolder">+ Nova pasta</button></div>${rf.length ? `<div class="fgrid">${rf.map(fcard).join('')}</div>` : emptyBox('🗂️', 'Nenhuma pasta ainda', 'Crie uma pasta para cada assunto: escola, programação, ideias…', '<button class="btn" data-a="newfolder">Criar pasta</button>')}</section>`;
   if (rd.length) o += `<section class="sec"><div class="sh"><h2>Documentos soltos</h2></div><div class="dlist">${rd.map(x => dcard(x)).join('')}</div></section>`;
-  o += `<p class="foot">Feito por Daniel Loquetti · Tudo salvo neste aparelho</p>`;
+  o += `<p class="foot">Criado por Daniel Loquetti · Tudo salvo neste aparelho</p>`;
   $('#main').innerHTML = o;
 }
 
@@ -208,13 +208,14 @@ function viewNote(n) {
   const meta = (saving) => { $('.m-ed').textContent = 'Editado ' + ago(n.updated); $('.m-w').textContent = plural(words(n.text || ''), 'palavra', 'palavras'); const s = $('.m-s'); s.textContent = saving ? 'Salvando…' : 'Salvo'; s.classList.toggle('ok', !saving); };
   meta(false);
   const commit = () => { clearTimeout(edT); edT = null; if (!cur) return; cur.html = ed.innerHTML; cur.text = toText(cur.html); cur.name = ttl.value.trim(); touch(cur); save(); meta(false); };
-  const dirty = () => { meta(true); clearTimeout(edT); edT = setTimeout(commit, 450); };
+  const dirty = () => { meta(true); clearTimeout(edT); edT = setTimeout(commit, 700); };
   n._commit = commit;
   ttl.addEventListener('input', () => { fit(); dirty(); const b = $('#bar .bt'); if (b && b.textContent) b.textContent = ttl.value || 'Sem título'; });
   ttl.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); ed.focus(); placeEnd(ed); } });
   ed.addEventListener('blur', () => { if (tail(ed)) dirty(); });
-  ed.addEventListener('input', () => { unwrap(ed); ed.querySelectorAll('ul.todo li.ok').forEach(li => { if (!li.textContent.trim()) li.classList.remove('ok'); }); if (ed.innerHTML === '<br>') ed.innerHTML = ''; dirty(); });
-  ed.addEventListener('paste', e => { const t = e.clipboardData && e.clipboardData.getData('text/plain'); if (t == null) return; e.preventDefault(); document.execCommand('insertText', false, t); });
+  ed.addEventListener('input', () => { unwrap(ed); ed.querySelectorAll('ul.todo li.ok').forEach(li => { if (!li.textContent.trim()) li.classList.remove('ok'); }); if (ed.childNodes.length === 1 && ed.firstChild.nodeName === 'BR') ed.innerHTML = ''; dirty(); });
+  ed.addEventListener('paste', e => { const t = e.clipboardData && e.clipboardData.getData('text/plain'); if (t == null) return; e.preventDefault(); pasteText(ed, t); dirty(); });
+  ed.addEventListener('beforeinput', e => { const t = e.inputType === 'insertFromPaste' ? (e.dataTransfer && e.dataTransfer.getData('text/plain')) : e.inputType === 'insertText' ? e.data : null; if (!t || !e.cancelable) return; if (e.inputType === 'insertText' && t.indexOf('\n') < 0 && t.length < 200) return; e.preventDefault(); pasteText(ed, t); dirty(); });
   ed.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { const pre = inside('pre'); if (pre && atEnd(pre) && /(^|\n)[ \t]*$/.test(textAround(pre)[0])) { e.preventDefault(); trimEnd(pre); exitAfter(pre); dirty(); return; } }
     if (e.key === 'Tab') { e.preventDefault(); if (inside('li') && !inside('pre')) document.execCommand(e.shiftKey ? 'outdent' : 'indent'); else document.execCommand('insertText', false, '    '); }
     if ((e.ctrlKey || e.metaKey) && e.key === 's') { e.preventDefault(); commit(); toast('Salvo'); } });
@@ -233,6 +234,27 @@ const textAround = el => { const s = getSelection(); if (!s.rangeCount) return [
 const atEnd = el => !textAround(el)[1].replace(/[\n ]+$/, '').length;
 const trimEnd = el => { const junk = n => n && (n.nodeName === 'BR' || (n.nodeType === 3 && !n.textContent.replace(/[\n \t]/g, ''))); while (el.childNodes.length > 1 && junk(el.lastChild)) el.lastChild.remove(); const l = el.lastChild; if (l && l.nodeType === 3) l.textContent = l.textContent.replace(/\n+$/, ''); };
 const exitAfter = el => { let n = el.nextElementSibling; if (!n || n.tagName !== 'P' || n.textContent.trim()) { n = document.createElement('p'); n.innerHTML = '<br>'; el.after(n); } const r = document.createRange(); r.setStart(n, 0); r.collapse(true); const s = getSelection(); s.removeAllRanges(); s.addRange(r); };
+const pasteText = (ed, t) => {
+  t = t.replace(/\r\n?/g, '\n').replace(/\u00a0/g, ' ');
+  const s = getSelection(); if (!s.rangeCount || !ed.contains(s.anchorNode)) { ed.focus(); placeEnd(ed); }
+  const r = s.getRangeAt(0); r.deleteContents();
+  const pre = inside('pre');
+  if (pre || t.indexOf('\n') < 0) { const tn = document.createTextNode(t); r.insertNode(tn); r.setStartAfter(tn); r.collapse(true); s.removeAllRanges(); s.addRange(r); return; }
+  const lines = t.split('\n'), frag = document.createDocumentFragment(), frag0 = []; let code = null, last = null;
+  for (const ln of lines) {
+    if (/^(\t| {2,})\S/.test(ln) && ln.trim()) { if (!code) { code = document.createElement('pre'); frag.appendChild(code); frag0.push(code); } else code.appendChild(document.createElement('br')); code.appendChild(document.createTextNode(ln)); last = code; continue; }
+    code = null; if (!ln.trim()) continue;
+    const p = document.createElement('p'); p.textContent = ln; frag.appendChild(p); last = p;
+  }
+  if (!last) return;
+  // split current block at caret and insert blocks in between
+  let blk = r.startContainer; while (blk && blk.parentNode !== ed) blk = blk.parentNode;
+  if (blk && blk !== ed) { const r2 = document.createRange(); r2.setStart(r.startContainer, r.startOffset); r2.setEndAfter(blk); const after = r2.extractContents(); blk.after(frag); if (!blk.textContent.trim() && !blk.querySelector('img')) blk.remove(); const ab = after.firstElementChild; if (ab && ab.textContent.trim()) last.after(ab); }
+  else ed.appendChild(frag);
+  frag0.forEach(pr => { const ls = []; pr.childNodes.forEach(n => n.nodeType === 3 && ls.push(n)); const m = Math.min(...ls.map(n => n.textContent.match(/^[ \t]*/)[0].length)); if (m > 0) ls.forEach(n => n.textContent = n.textContent.slice(m)); });
+  const nr = document.createRange(); if (last.tagName === 'PRE') { exitAfter(last); } else { nr.selectNodeContents(last); nr.collapse(false); s.removeAllRanges(); s.addRange(nr); }
+  last.scrollIntoView({ block: 'center' });
+};
 const placeEnd = el => { const r = document.createRange(); r.selectNodeContents(el); r.collapse(false); const s = getSelection(); s.removeAllRanges(); s.addRange(r); };
 function fmt(t) {
   const X = (c, v) => document.execCommand(c, false, v);
@@ -252,7 +274,7 @@ function state() {
   on.ul = !!inside('ul') && !on.todo;
   tl.querySelectorAll('.tb').forEach(b => b.classList.toggle('on', !!on[b.dataset.t]));
 }
-document.addEventListener('selectionchange', () => { if (cur) state(); });
+let stT = 0; document.addEventListener('selectionchange', () => { if (!cur || stT) return; stT = requestAnimationFrame(() => { stT = 0; state(); }); });
 function leaveNote() {
   const t = $('#tools'); if (t) t.remove();
   if (!cur) return; const n = cur; if (n._commit) n._commit(); delete n._commit; cur = null;
@@ -269,7 +291,7 @@ function renderSide() {
   const tree = (pid, dep) => sorted(kids(pid).filter(x => x.type === 'folder')).map(f => { const has = kids(f.id).some(x => x.type === 'folder'), op = open.has(f.id);
     return `<button class="nv ${curId === f.id ? 'cur' : ''}" data-go="/f/${f.id}" style="padding-left:${10 + dep * 16}px"><span class="tw ${op ? 'op' : ''}" data-tw="${f.id}" style="visibility:${has ? 'visible' : 'hidden'}">${IC.chev}</span>${fold(f, 22)}<span>${esc(nm(f))}</span></button>${has && op ? tree(f.id, dep + 1) : ''}`; }).join('');
   const tr = all().filter(x => x.trashed).length;
-  $('#side').innerHTML = `<div class="brand"><i>${IC.logo}</i>Pastas Online</div><div class="nav"><button class="nv ${!r.a ? 'cur' : ''}" data-go="/">${IC.home}<span>Início</span></button><button class="nv ${r.a === 'buscar' ? 'cur' : ''}" data-go="/buscar">${IC.search}<span>Buscar</span></button><button class="nv ${r.a === 'lixeira' ? 'cur' : ''}" data-go="/lixeira">${IC.trash}<span>Lixeira${tr ? ` <span class="cnt">${tr}</span>` : ''}</span></button></div>
+  $('#side').innerHTML = `<div class="brand"><i>${IC.logo}</i><span class="bn">Pastas Online<small>Criado por Daniel Loquetti</small></span></div><div class="nav"><button class="nv ${!r.a ? 'cur' : ''}" data-go="/">${IC.home}<span>Início</span></button><button class="nv ${r.a === 'buscar' ? 'cur' : ''}" data-go="/buscar">${IC.search}<span>Buscar</span></button><button class="nv ${r.a === 'lixeira' ? 'cur' : ''}" data-go="/lixeira">${IC.trash}<span>Lixeira${tr ? ` <span class="cnt">${tr}</span>` : ''}</span></button></div>
     <div class="side-h">Pastas</div><div class="nav">${tree(null, 0) || '<span style="padding:6px 12px;color:var(--ink3);font-size:13px;font-weight:600">Nenhuma pasta</span>'}</div><span class="sp"></span><button class="nv" data-a="settings">${IC.gear}<span>Ajustes</span></button>`;
 }
 addEventListener('resize', () => { clearTimeout(renderSide.t); renderSide.t = setTimeout(renderSide, 150); });
@@ -340,7 +362,7 @@ function settings() {
     <span class="lbl">Ordenar por</span><div class="seg" data-g="sort">${[['nome', 'Nome (A–Z)'], ['recentes', 'Mais recentes']].map(([k, l]) => `<button data-v="${k}" aria-pressed="${S.set.sort === k}">${l}</button>`).join('')}</div>
     <span class="lbl">Seus dados</span><div class="acts">${act('backup', '💾', 'Baixar backup', 'Guarde uma cópia de tudo em um arquivo')}${act('restore', '📥', 'Restaurar backup', 'Abrir um arquivo de backup do Pastas Online')}${act('trash', '🧺', 'Lixeira', plural(all().filter(x => x.trashed).length, 'item', 'itens'))}</div>
     <p class="sub" style="margin-top:12px">${plural(notes, 'documento', 'documentos')} · ${(size / 1024).toFixed(size > 10240 ? 0 : 1)} KB · salvo só neste aparelho</p>
-    <p class="foot" style="margin-top:8px">Pastas Online · Feito por Daniel Loquetti</p><input type="file" accept=".json,application/json" hidden>`, (sh, close) => {
+    <p class="foot" style="margin-top:8px">Pastas Online · Criado por Daniel Loquetti</p><input type="file" accept=".json,application/json" hidden>`, (sh, close) => {
     sh.addEventListener('click', e => { const sg = e.target.closest('.seg button'); if (sg) { const g = sg.parentNode.dataset.g; S.set[g] = sg.dataset.v; sg.parentNode.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x === sg)); save(); applyTheme(); render(); return; }
       const ac = e.target.closest('[data-acc]'); if (ac) { S.set.acc = ac.dataset.acc; sh.querySelectorAll('[data-acc]').forEach(x => x.setAttribute('aria-pressed', x === ac)); save(); applyTheme(); return; }
       const b = e.target.closest('[data-a]'); if (!b) return;
