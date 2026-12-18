@@ -1,5 +1,5 @@
 // Pastas Online: funciona sem internet. Busca a versão nova quando há rede e guarda uma cópia.
-const V = 'pastas-online-v5';
+const V = 'pastas-online-v6';
 const SHELL = ['./', 'index.html', 'app.css', 'app.js', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(V).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== V && k !== V + '-fontes').map(k => caches.delete(k)))).then(() => self.clients.claim())); });
@@ -11,4 +11,11 @@ self.addEventListener('fetch', e => {
   } else if (/fonts\.(googleapis|gstatic)\.com$/.test(u.hostname)) {
     e.respondWith(caches.match(r).then(m => m || fetch(r).then(res => { const cp = res.clone(); caches.open(V + '-fontes').then(c => c.put(r, cp)); return res; })));
   }
+});
+self.addEventListener('notificationclick', e => {
+  e.notification.close(); const id = e.notification.data && e.notification.data.id;
+  e.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(cs => {
+    for (const c of cs) { if (id) c.postMessage({ open: id }); if ('focus' in c) return c.focus(); }
+    return self.clients.openWindow('./' + (id ? '#/n/' + id : ''));
+  }));
 });

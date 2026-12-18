@@ -18,12 +18,14 @@ const idb = {
   put(k, v) { return new Promise((res, rej) => { const t = this.db.transaction('kv', 'readwrite'); t.objectStore('kv').put(v, k); t.oncomplete = res; t.onerror = () => rej(t.error); }); }
 };
 let saveT = null;
-const persist = () => { clearTimeout(saveT); saveT = null; const json = JSON.stringify(S); if (idb.db) idb.put('S', JSON.parse(json)).catch(() => {}); try { localStorage.setItem('pastas-online', json); } catch (e) {} };
+let pq = Promise.resolve();
+const persist = () => { clearTimeout(saveT); saveT = null; pq = pq.then(async () => { const data = await serialize(); const json = JSON.stringify(data); if (idb.db) await idb.put('S', JSON.parse(json)).catch(() => {}); try { if (json.length < 2500000) localStorage.setItem('pastas-online', json); else localStorage.removeItem('pastas-online'); } catch (e) {} }).catch(() => {}); return pq; };
 const save = () => { clearTimeout(saveT); saveT = setTimeout(persist, 300); };
 async function load() {
   try { await idb.open(); const v = await idb.get('S'); if (v && v.items) S = v; } catch (e) {}
   if (!Object.keys(S.items).length) { try { const v = JSON.parse(localStorage.getItem('pastas-online') || 'null'); if (v && v.items) S = v; } catch (e) {} }
-  S.set = Object.assign({ theme: 'auto', acc: ACCENTS[0], sort: 'nome' }, S.set || {});
+  S.set = Object.assign({ theme: 'auto', acc: ACCENTS[0], sort: 'nome', fs: 'm' }, S.set || {}); if (!S.set.firstUse) S.set.firstUse = Date.now();
+  for (const x of Object.values(S.items)) if (x.enc) wipe(x);
   if (!S.seeded) seed();
   try { navigator.storage && navigator.storage.persist && navigator.storage.persist(); } catch (e) {}
 }
@@ -33,17 +35,51 @@ const I = id => S.items[id];
 const all = () => Object.values(S.items);
 const alive = it => { for (let x = it; x; x = x.parent ? I(x.parent) : null) if (x.trashed) return false; return true; };
 const kids = pid => all().filter(it => (it.parent || null) === (pid || null) && !it.trashed);
-const sorted = list => list.slice().sort((a, b) => S.set.sort === 'recentes' ? b.updated - a.updated : coll.compare(a.name || 'Sem título', b.name || 'Sem título'));
+const sorted = list => list.slice().sort((a, b) => (!!b.top - !!a.top) || S.set.sort === 'recentes' ? b.updated - a.updated : coll.compare(a.name || 'Sem título', b.name || 'Sem título'));
 const path = id => { const out = []; for (let x = I(id); x && x.parent; x = I(x.parent)) { const p = I(x.parent); if (!p) break; out.unshift(p); } return out; };
 const desc = id => { const out = []; const st = [id]; while (st.length) { const c = st.pop(); for (const it of all()) if (it.parent === c) { out.push(it); st.push(it.id); } } return out; };
 const counts = fid => { const k = kids(fid); return { f: k.filter(x => x.type === 'folder').length, d: k.filter(x => x.type === 'note').length }; };
 const deepCount = fid => desc(fid).filter(x => x.type === 'note' && !x.trashed).length;
 const nm = it => it.name || (it.type === 'note' ? 'Sem título' : 'Pasta sem nome');
-const touch = it => { it.updated = Date.now(); };
+const touch = it => { it.updated = Date.now(); it._dirty = 1; };
 const mk = (type, parent, extra = {}) => { const it = Object.assign({ id: uid(), type, name: '', parent: parent || null, created: Date.now(), updated: Date.now() }, type === 'folder' ? { color: COLORS[0], icon: '' } : { html: '', text: '' }, extra); S.items[it.id] = it; save(); return it; };
 const plural = (n, s, p) => `${n} ${n === 1 ? s : p}`;
 const ctxt = c => [c.f && plural(c.f, 'pasta', 'pastas'), c.d && plural(c.d, 'documento', 'documentos')].filter(Boolean).join(' · ') || 'Vazia';
 
+/* ---------- criptografia das pastas com senha (AES-GCM, chave tirada da senha) ---------- */
+const K = new Map();
+const b64 = buf => { let s = ''; const a = new Uint8Array(buf); for (let i = 0; i < a.length; i += 32768) s += String.fromCharCode.apply(null, a.subarray(i, i + 32768)); return btoa(s); };
+const unb64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+const encLockOf = x => { for (let p = x && x.parent ? I(x.parent) : null; p; p = p.parent ? I(p.parent) : null) if (p.type === 'folder' && p.lock) return p; return null; };
+async function deriveKey(pin, salt) { const k = await crypto.subtle.importKey('raw', new TextEncoder().encode(pin), 'PBKDF2', false, ['deriveKey']); return crypto.subtle.deriveKey({ name: 'PBKDF2', salt: new TextEncoder().encode('chave:' + salt), iterations: 150000, hash: 'SHA-256' }, k, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']); }
+async function sealBox(key, obj, salt) { const iv = crypto.getRandomValues(new Uint8Array(12)); const d = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, new TextEncoder().encode(JSON.stringify(obj))); return { s: salt, iv: b64(iv), d: b64(d) }; }
+async function openBox(key, enc) { const d = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(enc.iv) }, key, unb64(enc.d)); return JSON.parse(new TextDecoder().decode(d)); }
+async function openKeys(f, pin) {
+  const key = await deriveKey(pin, f.lock.salt); K.set(f.lock.salt, key);
+  for (const x of all()) { const L = encLockOf(x); if (!x._sealed || !x.enc || !L || L.lock.salt !== f.lock.salt) continue;
+    try { const o = await openBox(key, x.enc); x.name = o.name || ''; if (x.type === 'note') { x.html = o.html || ''; x.text = toText(x.html); } delete x._sealed; } catch (e) {} }
+}
+const wipe = x => { x._sealed = true; x.name = ''; if (x.type === 'note') { x.html = ''; x.text = ''; } };
+async function serialize() {
+  const items = {};
+  for (const x of all()) {
+    const L = encLockOf(x), o = {}; for (const k of Object.keys(x)) if (k[0] !== '_') o[k] = x[k];
+    if (L) { const key = K.get(L.lock.salt);
+      if (key && !x._sealed && (x._dirty || !x.enc || x.enc.s !== L.lock.salt)) { try { x.enc = await sealBox(key, { name: x.name || '', html: x.html || '' }, L.lock.salt); delete x._dirty; } catch (e) {} }
+      if (x.enc) { o.enc = x.enc; o.name = ''; if (x.type === 'note') { o.html = ''; o.text = ''; } }
+    } else if (x.enc && !x._sealed) { delete x.enc; delete o.enc; }
+    items[x.id] = o;
+  }
+  const out = {}; for (const k of Object.keys(S)) if (k !== 'items') out[k] = S[k]; out.items = items; return out;
+}
+async function relockAll() {
+  const c = cur, inLock = c && encLockOf(c);
+  if (c && c._commit) c._commit();
+  if (inLock) { delete c._commit; cur = null; const t = $('#tools'); if (t) t.remove(); $('#main').innerHTML = ''; }
+  await persist();
+  for (const x of all()) if (x.enc && encLockOf(x)) wipe(x);
+  K.clear(); U.clear(); tagCache.clear();
+}
 /* ---------- pastas com senha ---------- */
 const LOCK = '🔒', U = new Set();
 const needsLock = f => f && f.type === 'folder' && (f.lock || f.icon === LOCK);
@@ -79,10 +115,10 @@ function pinPad(box, f, mode, done, cancel) {
   const shake = msg => { const d = $$('.dots'); d.classList.remove('shake'); void d.offsetWidth; d.classList.add('shake'); try { navigator.vibrate && navigator.vibrate([40, 40, 40]); } catch (e) {} pin = ''; paint(msg); };
   let tick = setInterval(() => { if (!box.isConnected) { clearInterval(tick); removeEventListener('keydown', kb); return; } if (mode === 'open' && !busy && (lockWait() || waiting)) { waiting = !!lockWait(); paint(); } }, 1000); let waiting = !!lockWait();
   const full = async () => {
-    if (mode === 'open') { if (lockWait()) { shake(); return; } busy = true; const ok = await checkPin(f, pin); busy = false; if (ok) { U.add(f.id); clearInterval(tick); removeEventListener('keydown', kb); done(pin); } else shake(lockWait() ? '' : 'Senha errada. Tente de novo.'); return; }
+    if (mode === 'open') { if (lockWait()) { shake(); return; } busy = true; $$('.lk-sub').textContent = 'Conferindo…'; const ok = await checkPin(f, pin); if (ok) { $$('.lk-sub').textContent = 'Abrindo…'; await openKeys(f, pin); busy = false; U.add(f.id); clearInterval(tick); removeEventListener('keydown', kb); done(pin); } else { busy = false; paint(); } if (!ok) shake(lockWait() ? '' : 'Senha errada. Tente de novo.'); return; }
     if (!first) { const w = weakPin(pin); if (w) return shake(w); first = pin; pin = ''; paint(); return; }
     if (pin !== first) { first = ''; return shake('As senhas não são iguais. Comece de novo.'); }
-    busy = true; f.lock = await makeLock(pin); busy = false; U.add(f.id); save(); clearInterval(tick); removeEventListener('keydown', kb); done(pin);
+    busy = true; $$('.lk-sub').textContent = 'Protegendo…'; f.lock = await makeLock(pin); await openKeys(f, pin); busy = false; U.add(f.id); save(); clearInterval(tick); removeEventListener('keydown', kb); done(pin);
   };
   const key = k => { if (busy) return; if (k === 'x') { if (cancel) { clearInterval(tick); removeEventListener('keydown', kb); cancel(); } return; } if (k === 'b') { pin = pin.slice(0, -1); paint(); return; } if (pin.length >= 4) return; pin += k; paint(); if (pin.length === 4) setTimeout(full, 120); };
   const kb = e => { if (!box.isConnected) return; if (/^[0-9]$/.test(e.key)) key(e.key); else if (e.key === 'Backspace') key('b'); };
@@ -97,7 +133,7 @@ function viewLock(L) {
   $('#main').innerHTML = `${crumbs(path(L.id))}<div class="pinbox page"></div>`;
   pinPad($('.pinbox'), L, L.lock ? 'open' : 'new', () => render(), null);
 }
-addEventListener('visibilitychange', () => { if (document.hidden) { if (U.size) { U.clear(); relock = true; } } else if (relock) { relock = false; render(); } });
+addEventListener('visibilitychange', () => { if (document.hidden) { if (U.size && Date.now() > noRelock) { relock = true; relockAll(); } } else if (relock) { relock = false; pq.then(render); } });
 let relock = false;
 
 function seed() {
@@ -131,9 +167,9 @@ const IC = {
 /* ---------- tema ---------- */
 const mq = matchMedia('(prefers-color-scheme: dark)');
 function applyTheme() {
-  const t = S.set.theme === 'auto' ? (mq.matches ? 'dark' : 'light') : S.set.theme;
-  document.documentElement.dataset.theme = t; document.documentElement.style.setProperty('--acc', S.set.acc);
-  document.querySelectorAll('meta[name=theme-color]').forEach(m => m.setAttribute('content', t === 'dark' ? '#131417' : '#f5f3ee'));
+  const t = S.set.theme === 'auto' ? (mq.matches ? 'dark' : 'light') : S.set.theme, h = document.documentElement;
+  h.dataset.theme = t; h.classList.toggle('dk', DARKS.has(t)); h.style.setProperty('--acc', S.set.acc); h.style.setProperty('--edfs', FS[S.set.fs] || FS.m);
+  const bg = getComputedStyle(h).getPropertyValue('--bg').trim() || '#f5f3ee'; document.querySelectorAll('meta[name=theme-color]').forEach(m => m.setAttribute('content', bg));
 }
 mq.addEventListener && mq.addEventListener('change', applyTheme);
 
@@ -164,7 +200,7 @@ function render() {
   document.body.classList.toggle('editing', r.a === 'n');
   const m = $('#main'); const L = (r.a === 'f' || r.a === 'n') && lockOf(it.id);
   document.body.classList.toggle('locked', !!L);
-  if (L) { document.body.classList.remove('editing'); viewLock(L); } else if (r.a === 'f') viewFolder(it); else if (r.a === 'n') viewNote(it); else if (r.a === 'buscar') viewSearch(); else if (r.a === 'lixeira') viewTrash(); else viewHome();
+  if (L) { document.body.classList.remove('editing'); viewLock(L); } else if (r.a === 'f') viewFolder(it); else if (r.a === 'n') viewNote(it); else if (r.a === 'tag') viewTag(decodeURIComponent(r.b)); else if (r.a === 'buscar') viewSearch(); else if (r.a === 'lixeira') viewTrash(); else viewHome();
   if (key !== lastKey) { scrollTo(0, 0); m.classList.remove('fade'); void m.offsetWidth; m.classList.add('fade'); } lastKey = key;
   renderSide();
 }
@@ -175,11 +211,121 @@ const bar = html => { $('#bar').innerHTML = html; };
 const upOf = it => it && it.parent && I(it.parent) ? '/f/' + it.parent : '/';
 
 /* ---------- cartões ---------- */
-const fcard = it => { const c = counts(it.id), L = lockOf(it.id); return `<div class="fcard" style="--c:${it.color}" data-open="${it.id}" role="button" tabindex="0">${fold(it)}<b>${esc(nm(it))}</b><small>${L ? (L.lock ? '🔒 Protegida com senha' : '🔒 Toque para criar a senha') : ctxt(c)}</small><button class="ib more" data-more="${it.id}" aria-label="Opções">${IC.more}</button>${it.fav ? '<span class="fstar">★</span>' : ''}</div>`; };
+const fcard = it => { const c = counts(it.id), L = lockOf(it.id); return `<div class="fcard${coverBg(it) ? ' hascov' : ''}" style="--c:${it.color}" data-open="${it.id}" data-drop="${it.id}" role="button" tabindex="0">${coverBg(it) ? `<span class="fcov" style="background:${coverBg(it)}"></span>` : ''}${it.top ? '<span class="fpin">📌</span>' : ''}${fold(it)}<b>${esc(nm(it))}</b><small>${L ? (L.lock ? '🔒 Protegida com senha' : '🔒 Toque para criar a senha') : ctxt(c)}</small><button class="ib more" data-more="${it.id}" aria-label="Opções">${IC.more}</button>${it.fav ? '<span class="fstar">★</span>' : ''}</div>`; };
 const dcard = (it, opt = {}) => { const p = path(it.id); const snip = opt.snip ?? esc((it.text || '').slice(0, 160));
-  return `<div class="dcard" data-open="${it.id}" role="button" tabindex="0"><span class="dic"><i></i></span><span class="dt"><b>${opt.title ?? esc(nm(it))}${it.fav ? ' <span style="color:#f5a524">★</span>' : ''}</b>${snip ? `<p>${snip}</p>` : ''}<small><span>${ago(it.updated)}</span>${opt.path && p.length ? `<span>·</span><span class="pth">${esc(p.map(nm).join(' / '))}</span>` : ''}</small></span><button class="ib" data-more="${it.id}" aria-label="Opções">${IC.more}</button></div>`; };
-const crumbs = (list, last) => `<nav class="crumbs"><a href="#/">${IC.home}</a>${list.map(p => `<span>${IC.chev}</span><a href="#/f/${p.id}">${p.icon ? p.icon + ' ' : ''}${esc(nm(p))}</a>`).join('')}${last ? `<span>${IC.chev}</span><a>${esc(last)}</a>` : ''}</nav>`;
+  return `<div class="dcard" data-open="${it.id}" role="button" tabindex="0"><span class="dic"><i></i></span><span class="dt"><b>${it.top ? '📌 ' : ''}${opt.title ?? esc(nm(it))}${it.fav ? ' <span style="color:#f5a524">★</span>' : ''}</b>${snip ? `<p>${snip}</p>` : ''}<small>${it.rem ? `<span class="remt">⏰ ${fmtWhen(it.rem)}</span><span>·</span>` : ''}<span>${ago(it.updated)}</span>${tagsOf(it).slice(0, 3).map(t => `<span class="tg">#${esc(t)}</span>`).join('')}${opt.path && p.length ? `<span>·</span><span class="pth">${esc(p.map(nm).join(' / '))}</span>` : ''}</small></span><button class="ib" data-more="${it.id}" aria-label="Opções">${IC.more}</button></div>`; };
+const crumbs = (list, last) => `<nav class="crumbs"><a href="#/" data-drop="">${IC.home}</a>${list.map(p => `<span>${IC.chev}</span><a href="#/f/${p.id}" data-drop="${p.id}">${p.icon ? p.icon + ' ' : ''}${esc(nm(p))}</a>`).join('')}${last ? `<span>${IC.chev}</span><a>${esc(last)}</a>` : ''}</nav>`;
 const emptyBox = (big, h, p, btns = '') => `<div class="empty"><div class="big">${big}</div><h3>${h}</h3><p>${p}</p>${btns ? `<div class="row">${btns}</div>` : ''}</div>`;
+
+/* ---------- etiquetas ---------- */
+const tagCache = new Map();
+const tagsOf = it => { if (!it || it.type !== 'note' || !it.html) return []; const c = tagCache.get(it.id); if (c && c.h === it.html) return c.t;
+  const d = document.createElement('div'); d.innerHTML = it.html; d.querySelectorAll('pre,code,a').forEach(x => x.remove()); d.querySelectorAll('p,div,li,h1,h2,h3,br,td,th,blockquote').forEach(x => x.after(' '));
+  const t = [...new Set([...d.textContent.matchAll(/(^|[\s(,;])#([\p{L}\p{N}_-]{2,30})/gu)].map(m => m[2].toLowerCase()).filter(x => !/^\d+$/.test(x) && !/^([0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/.test(x)))];
+  tagCache.set(it.id, { h: it.html, t }); return t; };
+const visibleNotes = () => all().filter(x => x.type === 'note' && alive(x) && !hidden(x));
+const allTags = () => { const m = new Map(); for (const n of visibleNotes()) for (const t of tagsOf(n)) m.set(t, (m.get(t) || 0) + 1); return [...m].sort((a, b) => b[1] - a[1] || coll.compare(a[0], b[0])); };
+function viewTag(t) {
+  bar(`<button class="ib" data-go="/" aria-label="Voltar">${IC.back}</button><span class="bt">#${esc(t)}</span>`);
+  const list = sorted(visibleNotes().filter(n => tagsOf(n).includes(t)));
+  $('#main').innerHTML = `<div class="hero"><h1>🏷️ #${esc(t)}</h1><p>${plural(list.length, 'documento', 'documentos')} com esta etiqueta</p></div>` + (list.length ? `<div class="dlist">${list.map(x => dcard(x, { path: true })).join('')}</div>` : emptyBox('🏷️', 'Nenhum documento', `Escreva #${esc(t)} em qualquer documento para ele aparecer aqui.`));
+}
+/* ---------- lembretes ---------- */
+const two = n => String(n).padStart(2, '0');
+const fmtWhen = ts => { const d = new Date(ts), now = new Date(), tm = new Date(); tm.setDate(tm.getDate() + 1); const h = `${two(d.getHours())}:${two(d.getMinutes())}`;
+  if (d.toDateString() === now.toDateString()) return 'hoje às ' + h; if (d.toDateString() === tm.toDateString()) return 'amanhã às ' + h;
+  return d.toLocaleDateString('pt-BR', { weekday: 'short', day: 'numeric', month: 'short' }).replace(/\./g, '') + ' às ' + h; };
+const askNotif = () => { try { if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission(); } catch (e) {} };
+function remDialog(it) {
+  const now = new Date(), at = (dd, h, m = 0) => { const d = new Date(); d.setDate(d.getDate() + dd); d.setHours(h, m, 0, 0); return +d; };
+  const sat = (6 - now.getDay() + 7) % 7 || 7;
+  const quick = [['Daqui 1 hora', Date.now() + 3600e3], ['Hoje às 19h', at(0, 19)], ['Amanhã às 8h', at(1, 8)], ['Amanhã às 14h', at(1, 14)], ['Sábado às 10h', at(sat, 10)], ['Daqui 1 semana', at(7, 9)]].filter(q => q[1] > Date.now() + 60e3);
+  const d = new Date(it.rem || Date.now() + 3600e3);
+  sheet(`<h3>⏰ Lembrete</h3><p class="sub">${esc(nm(it))}${it.rem ? ' · marcado para ' + fmtWhen(it.rem) : ''}</p><div class="qchips">${quick.map(q => `<button class="chip" data-ts="${q[1]}">${q[0]}</button>`).join('')}</div>
+    <span class="lbl">Ou escolha o dia e a hora</span><div class="dtrow"><input type="date" class="fld dd" value="${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}"><input type="time" class="fld tt" value="${two(d.getHours())}:${two(d.getMinutes())}"></div>
+    <div class="brow">${it.rem ? '<button class="btn ghost rm">Tirar lembrete</button>' : '<button class="btn ghost" data-close>Cancelar</button>'}<button class="btn ok">Salvar</button></div>
+    <p class="sub" style="margin-top:12px">O aviso aparece no celular se o app estiver aberto ou em segundo plano. Se estiver fechado, ele aparece assim que você abrir.</p>`, (sh, close) => {
+    const set = ts => { if (!(ts > Date.now() + 20e3)) { toast('Escolha um horário no futuro'); return; } it.rem = ts; save(); close(); askNotif(); remCheck(); toast('⏰ Vou te lembrar ' + fmtWhen(ts)); render(); };
+    sh.addEventListener('click', e => { const q = e.target.closest('[data-ts]'); if (q) set(+q.dataset.ts); });
+    sh.querySelector('.ok').onclick = () => { const [y, mo, da] = sh.querySelector('.dd').value.split('-').map(Number), [h, mi] = sh.querySelector('.tt').value.split(':').map(Number); set(+new Date(y, mo - 1, da, h || 0, mi || 0)); };
+    const rm = sh.querySelector('.rm'); if (rm) rm.onclick = () => { delete it.rem; save(); close(); toast('Lembrete tirado'); render(); }; });
+}
+let remT = 0;
+function remCheck() {
+  clearTimeout(remT); const now = Date.now(), list = all().filter(x => x.rem && !x.trashed);
+  list.filter(x => x.rem <= now).forEach(fireRem);
+  const next = list.filter(x => x.rem > now).map(x => x.rem).sort((a, b) => a - b)[0];
+  if (next) remT = setTimeout(remCheck, Math.min(next - now + 300, 3600e3));
+}
+function fireRem(x) {
+  const sec = !!lockOf(x.id), title = sec ? 'Lembrete de uma pasta protegida 🔒' : nm(x); delete x.rem; save();
+  try { if ('Notification' in window && Notification.permission === 'granted') navigator.serviceWorker.getRegistration().then(r => r ? r.showNotification('⏰ ' + title, { body: 'Toque para abrir no Pastas Online', tag: x.id, data: { id: x.id }, icon: 'icons/icon-192.png', vibrate: [200, 100, 200] }) : new Notification('⏰ ' + title)).catch(() => {}); } catch (e) {}
+  try { navigator.vibrate && navigator.vibrate([200, 100, 200]); } catch (e) {}
+  sheet(`<div style="text-align:center"><div style="font-size:52px;margin:6px 0">⏰</div><h3>Lembrete!</h3><p class="sub" style="font-size:16px">${esc(title)}</p></div><div class="brow"><button class="btn ghost snz">Daqui 10 min</button><button class="btn ok">Abrir</button></div>`, (sh, close) => {
+    sh.querySelector('.ok').onclick = () => { close(); go('/n/' + x.id); };
+    sh.querySelector('.snz').onclick = () => { x.rem = Date.now() + 600e3; save(); close(); remCheck(); toast('Te lembro daqui 10 minutos'); }; });
+}
+addEventListener('visibilitychange', () => { if (!document.hidden) remCheck(); });
+if (navigator.serviceWorker) navigator.serviceWorker.addEventListener('message', e => { if (e.data && e.data.open && I(e.data.open)) go('/n/' + e.data.open); });
+/* ---------- arrastar e soltar ---------- */
+let drag = null;
+const dropOk = (id, to) => { const it = I(id); if (!it) return false; to = to || null; if ((it.parent || null) === to) return false; if (to && (to === id || (it.type === 'folder' && desc(id).some(x => x.id === to)))) return false; return true; };
+function dragStart(e, card) {
+  const r = card.getBoundingClientRect(), g = card.cloneNode(true); g.classList.add('dghost'); g.removeAttribute('data-open'); g.style.width = r.width + 'px'; g.style.left = r.left + 'px'; g.style.top = r.top + 'px'; document.body.appendChild(g);
+  drag.g = g; drag.dx = e.clientX - r.left; drag.dy = e.clientY - r.top; drag.moving = true; card.classList.add('dsrc'); document.body.classList.add('dragging');
+}
+function dragMove(e) {
+  const g = drag.g; g.style.left = e.clientX - drag.dx + 'px'; g.style.top = e.clientY - drag.dy + 'px';
+  const el = document.elementFromPoint(e.clientX, e.clientY), t = el && el.closest('[data-drop]'), to = t ? t.dataset.drop : undefined;
+  if (drag.t && drag.t !== t) drag.t.classList.remove('drop-on'); drag.t = t && dropOk(drag.id, to) ? t : null; if (drag.t) drag.t.classList.add('drop-on');
+  if (e.clientY < 70) scrollBy(0, -12); else if (e.clientY > innerHeight - 70) scrollBy(0, 12);
+}
+function dragEnd(ok) {
+  const d = drag; drag = null; document.body.classList.remove('dragging'); document.querySelectorAll('.dsrc,.lift').forEach(x => x.classList.remove('dsrc', 'lift'));
+  if (d.g) d.g.remove(); if (d.t) d.t.classList.remove('drop-on');
+  if (!ok) return; if (!d.moving) { itemMenu(d.id); return; }
+  if (d.t) { const to = d.t.dataset.drop || null, it = I(d.id); const mv = () => { it.parent = to; touch(it); save(); toast(`📦 Movido para ${to ? nm(I(to)) : 'Início'}`); render(); }; to ? withUnlock(to, mv) : mv(); }
+}
+document.addEventListener('touchmove', e => { if (drag) e.preventDefault(); }, { passive: false });
+
+/* ---------- temas, letra, capas e backup ---------- */
+const THEMES = [['auto', 'Automático'], ['light', 'Claro'], ['dark', 'Escuro'], ['noite', 'Noite azul'], ['roxo', 'Roxo'], ['papel', 'Papel antigo'], ['menta', 'Menta']];
+const DARKS = new Set(['dark', 'noite', 'roxo']);
+const FS = { p: '16px', m: '18.5px', g: '21px', gg: '24px' };
+const COVERS = [['', 'Nenhuma'], ['linear-gradient(135deg,var(--c),color-mix(in srgb,var(--c) 35%,#12b5a6))', 'Degradê'], ['linear-gradient(135deg,#ff9a56,#ff5e7e 55%,#8b5cf6)', 'Pôr do sol'], ['linear-gradient(135deg,#0ea5e9,#12b5a6)', 'Oceano'],
+  ['radial-gradient(circle at 3px 3px,rgba(255,255,255,.4) 2px,transparent 2.6px) 0 0/16px 16px,var(--c)', 'Bolinhas'], ['repeating-linear-gradient(45deg,color-mix(in srgb,var(--c) 78%,#fff) 0 10px,var(--c) 10px 20px)', 'Listras'],
+  ['linear-gradient(rgba(255,255,255,.2) 1px,transparent 1px) 0 0/18px 18px,linear-gradient(90deg,rgba(255,255,255,.2) 1px,transparent 1px) 0 0/18px 18px,var(--c)', 'Quadriculado'],
+  ['radial-gradient(1.6px 1.6px at 20% 30%,#fff,transparent),radial-gradient(1.2px 1.2px at 70% 60%,#fff,transparent),radial-gradient(1.6px 1.6px at 45% 80%,#fff,transparent),radial-gradient(1.2px 1.2px at 85% 20%,#fff,transparent),radial-gradient(1px 1px at 10% 75%,#fff,transparent),linear-gradient(135deg,#1e1b4b,#4338ca)', 'Noite'],
+  ['linear-gradient(135deg,#14532d,#22c55e)', 'Floresta'], ['linear-gradient(135deg,#f59f00,#f97316,#e5484d)', 'Fogo']];
+const coverBg = it => it && it.cover && COVERS[it.cover] ? COVERS[it.cover][0] : '';
+const DAY = 864e5;
+async function backupJSON() { await persist(); const d = await serialize(); return JSON.stringify({ app: 'pastas-online', v: 2, saved: Date.now(), items: d.items, set: S.set }); }
+const backupName = () => `pastas-online-backup-${new Date().toISOString().slice(0, 10)}.json`;
+// antes do backup, conteúdo antigo de pasta com senha que ainda não foi protegido precisa da senha
+const needsSealing = () => { const x = all().find(y => !y.enc && encLockOf(y) && !K.has(encLockOf(y).lock.salt)); return x ? encLockOf(x) : null; };
+async function doBackup(how) {
+  const L = needsSealing(); if (L) { toast('Digite a senha da pasta “' + nm(L) + '” para proteger o backup'); withUnlock(L.id, () => doBackup(how)); return; }
+  const json = await backupJSON(), name = backupName();
+  if (how === 'drive') { const file = new File([json], name, { type: 'application/json' });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) { noRelock = Date.now() + 180000; try { await navigator.share({ files: [file], title: 'Backup do Pastas Online' }); S.set.lastBackup = Date.now(); save(); toast('Backup enviado ✅'); render(); } catch (e) { if (e.name !== 'AbortError') toast('Não consegui compartilhar'); } return; }
+    toast('Aqui não dá para compartilhar arquivo: baixei o backup'); }
+  download(name, json, 'application/json'); S.set.lastBackup = Date.now(); save(); toast('Backup baixado ✅'); render();
+}
+function restoreFrom(d) {
+  const items = clean(d.items), n = Object.values(items).filter(x => x.type === 'note').length;
+  sheet(`<h3>Restaurar backup</h3><p class="sub" style="font-size:15px;line-height:1.5">O arquivo tem ${plural(n, 'documento', 'documentos')}. O que você quer fazer?</p><div class="acts">${act('merge', '🔀', 'Juntar com o que já tenho', 'Bom para passar de um aparelho para outro')}${act('swap', '♻️', 'Trocar tudo pelo backup', 'O que está aqui agora some', 'red')}</div>`, (sh, close) => {
+    sh.addEventListener('click', async e => { const b = e.target.closest('[data-a]'); if (!b) return; close(); await relockAll();
+      if (b.dataset.a === 'swap') S.items = items;
+      else { let add = 0, upd = 0; for (const [id, it] of Object.entries(items)) { const cur0 = S.items[id]; if (!cur0) { S.items[id] = it; add++; } else if ((it.updated || 0) > (cur0.updated || 0)) { S.items[id] = it; upd++; } } toast(`Juntei: ${add} novos, ${upd} atualizados`); }
+      for (const x of all()) if (x.enc) wipe(x); if (d.set) S.set = Object.assign(S.set, d.set, { lastBackup: S.set.lastBackup }); S.seeded = true; await persist(); applyTheme(); go('/'); render(); if (b.dataset.a === 'swap') toast('Backup restaurado ✅'); }); });
+}
+function bkBanner() {
+  if (S.set.bkRemind === false) return ''; const notes = all().filter(x => x.type === 'note' && !x.trashed).length; if (notes < 3) return '';
+  const last = Math.max(S.set.lastBackup || 0, S.set.firstUse || Date.now()), snooze = S.set.bkSnooze || 0;
+  if (Date.now() - last < 7 * DAY || Date.now() - snooze < 3 * DAY) return '';
+  const days = Math.floor((Date.now() - (S.set.lastBackup || S.set.firstUse)) / DAY);
+  return `<div class="bkban"><span>💾</span><div><b>${S.set.lastBackup ? `Faz ${days} dias sem backup` : 'Você ainda não fez backup'}</b><small>Guarde uma cópia no Google Drive para não perder nada.</small></div><button class="btn" data-a="drive">Salvar</button><button class="ib" data-a="bkno" aria-label="Depois">✕</button></div>`;
+}
 
 /* ---------- telas ---------- */
 function viewHome() {
@@ -189,9 +335,12 @@ function viewHome() {
   const favs = sorted(all().filter(x => x.fav && alive(x) && !hidden(x)));
   const rk = sorted(kids(null)), rf = rk.filter(x => x.type === 'folder'), rd = rk.filter(x => x.type === 'note');
   let o = `<div class="hero"><h1>${hi}! 👋</h1><p>${plural(folders.length, 'pasta', 'pastas')} · ${plural(notes.length, 'documento', 'documentos')}</p></div>
-    <div class="search" data-go="/buscar">${IC.search}<input placeholder="Buscar nas suas pastas e textos" readonly tabindex="-1"></div>`;
+    <div class="search" data-go="/buscar">${IC.search}<input placeholder="Buscar nas suas pastas e textos" readonly tabindex="-1"></div>` + bkBanner();
   if (favs.length) o += `<section class="sec"><div class="sh"><h2>⭐ Favoritos</h2></div>${favs.some(x => x.type === 'folder') ? `<div class="fgrid">${favs.filter(x => x.type === 'folder').map(fcard).join('')}</div>` : ''}${favs.some(x => x.type === 'note') ? `<div class="dlist" style="margin-top:12px">${favs.filter(x => x.type === 'note').map(x => dcard(x, { path: true })).join('')}</div>` : ''}</section>`;
+  const rems = visibleNotes().filter(x => x.rem).sort((a, b) => a.rem - b.rem);
+  if (rems.length) o += `<section class="sec"><div class="sh"><h2>⏰ Lembretes</h2></div><div class="dlist">${rems.map(x => dcard(x, { path: true })).join('')}</div></section>`;
   o += `<section class="sec"><div class="sh"><h2>Minhas pastas</h2><button data-a="newfolder">+ Nova pasta</button></div>${rf.length ? `<div class="fgrid">${rf.map(fcard).join('')}</div>` : emptyBox('🗂️', 'Nenhuma pasta ainda', 'Crie uma pasta para cada assunto: escola, programação, ideias…', '<button class="btn" data-a="newfolder">Criar pasta</button>')}</section>`;
+  const tg = allTags(); if (tg.length) o += `<section class="sec"><div class="sh"><h2>🏷️ Etiquetas</h2></div><div class="tags">${tg.slice(0, 30).map(([t, c]) => `<button class="chip tagc" data-go="/tag/${encodeURIComponent(t)}">#${esc(t)} <b>${c}</b></button>`).join('')}</div></section>`;
   if (rd.length) o += `<section class="sec"><div class="sh"><h2>Documentos soltos</h2></div><div class="dlist">${rd.map(x => dcard(x)).join('')}</div></section>`;
   o += `<p class="foot">Criado por Daniel Loquetti · Tudo salvo neste aparelho</p>`;
   $('#main').innerHTML = o;
@@ -201,7 +350,7 @@ function viewFolder(f) {
   const p = path(f.id);
   bar(`<button class="ib" data-go="${upOf(f)}" aria-label="Voltar">${IC.back}</button><span class="bt"></span>${path(f.id).concat(f).some(needsLock) ? '<button class="ib lockbtn" data-a="lockall" aria-label="Trancar agora" title="Trancar agora">🔒</button>' : ''}<button class="ib ${f.fav ? 'on' : ''}" data-a="fav" data-id="${f.id}" aria-label="Favorito">${IC.star(f.fav)}</button><button class="ib" data-more="${f.id}" aria-label="Opções">${IC.more}</button>`);
   const k = sorted(kids(f.id)), fs = k.filter(x => x.type === 'folder'), ds = k.filter(x => x.type === 'note');
-  let o = crumbs(p) + `<div class="fh">${fold(f, 58)}<div><h1>${esc(nm(f))}</h1><p>${ctxt({ f: fs.length, d: ds.length })}</p></div></div>`;
+  let o = crumbs(p) + (coverBg(f) ? `<div class="cover" style="--c:${f.color};background:${coverBg(f)}"></div>` : '') + `<div class="fh${coverBg(f) ? ' oncov' : ''}">${fold(f, 58)}<div><h1>${esc(nm(f))}</h1><p>${ctxt({ f: fs.length, d: ds.length })}</p></div></div>`;
   if (!k.length) o += emptyBox(f.icon || '📂', 'Pasta vazia', 'Crie aqui dentro outras pastas ou documentos.', '<button class="btn" data-a="newnote">📄 Novo documento</button><button class="btn soft" data-a="newfolder">📁 Nova pasta</button>');
   if (fs.length) o += `<section class="sec"><div class="sh"><h2>Pastas<span class="cnt">${fs.length}</span></h2><button data-a="newfolder">+ Nova</button></div><div class="fgrid">${fs.map(fcard).join('')}</div></section>`;
   if (ds.length) o += `<section class="sec"><div class="sh"><h2>Documentos<span class="cnt">${ds.length}</span></h2><button data-a="newnote">+ Novo</button></div><div class="dlist">${ds.map(x => dcard(x)).join('')}</div></section>`;
@@ -249,8 +398,232 @@ const TOOLS = [['p', '<span style="font-family:var(--txt);font-size:17px">Aa</sp
   ['quote', '<svg viewBox="0 0 24 24" width="20" height="20"><path d="M7 7h4v5c0 3-2 5-4 5M14 7h4v5c0 3-2 5-4 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>', 'Citação'],
   ['code', '<svg viewBox="0 0 24 24" width="20" height="20"><path d="M8 7l-5 5 5 5M16 7l5 5-5 5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>', 'Código'],
   ['hr', '<svg viewBox="0 0 24 24" width="20" height="20"><path d="M3 12h18" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>', 'Linha'], '|',
+  ['img', '<svg viewBox="0 0 24 24" width="20" height="20"><rect x="3" y="4.5" width="18" height="15" rx="3" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="9" cy="10" r="1.8" fill="currentColor"/><path d="M4 18l5-5 4 4 3-3 4 4" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>', 'Imagem'],
+  ['table', '<svg viewBox="0 0 24 24" width="20" height="20"><rect x="3" y="4.5" width="18" height="15" rx="2.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M3 9.5h18M3 14.5h18M9.5 4.5v15M15 4.5v15" stroke="currentColor" stroke-width="1.6"/></svg>', 'Tabela'],
+  ['link', '<svg viewBox="0 0 24 24" width="20" height="20"><path d="M10 14a4.5 4.5 0 0 0 6.4 0l3-3a4.5 4.5 0 0 0-6.4-6.4l-1 1M14 10a4.5 4.5 0 0 0-6.4 0l-3 3a4.5 4.5 0 0 0 6.4 6.4l1-1" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>', 'Link'],
+  ['color', '<span class="cbtn">A<i></i></span>', 'Cores'],
+  ['mic', '<svg viewBox="0 0 24 24" width="20" height="20"><rect x="9" y="3" width="6" height="11" rx="3" fill="none" stroke="currentColor" stroke-width="2"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>', 'Ditado por voz'], '|',
   ['undo', '<svg viewBox="0 0 24 24" width="20" height="20"><path d="M9 7L4 12l5 5M4 12h11a5 5 0 0 1 0 10h-2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>', 'Desfazer'],
   ['redo', '<svg viewBox="0 0 24 24" width="20" height="20"><path d="M15 7l5 5-5 5M20 12H9a5 5 0 0 0 0 10h2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>', 'Refazer']];
+
+/* ---------- código colorido ---------- */
+const LN = { py: 'Python', js: 'JavaScript', html: 'HTML', css: 'CSS' };
+const words2set = t => new Set(t.split(' '));
+const PYK = words2set('False None True and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield match case');
+const PYB = words2set('print input len range int str float bool list dict set tuple open type sum min max abs round sorted reversed enumerate zip map filter isinstance super self format help random math time');
+const JSK = words2set('break case catch class const continue debugger default delete do else export extends finally for function if import in instanceof let new return super switch this throw try typeof var void while with yield async await of null undefined true false');
+const JSB = words2set('console document window Math JSON Array Object String Number Boolean Promise Date alert prompt confirm fetch setTimeout setInterval clearInterval parseInt parseFloat localStorage');
+const sp = (c, t) => `<span class="tk-${c}">${esc(t)}</span>`;
+const scan = (src, re, fn) => { let o = '', i = 0, m; re.lastIndex = 0; while ((m = re.exec(src))) { if (!m[0]) { re.lastIndex++; continue; } o += esc(src.slice(i, m.index)) + fn(m, src, re.lastIndex); i = re.lastIndex; } return o + esc(src.slice(i)); };
+const callNext = (src, at) => /^\s*\(/.test(src.slice(at, at + 40));
+function hlPy(src) { let prev = '';
+  return scan(src, /(#[^\n]*)|([rbfuRBFU]{0,2}(?:"""[\s\S]*?(?:"""|$)|'''[\s\S]*?(?:'''|$)|"(?:\\.|[^"\\\n])*"?|'(?:\\.|[^'\\\n])*'?))|(\b\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?\b)|(@?[A-Za-z_À-ÿ][\wÀ-ÿ]*)/g, (m, src, at) => {
+    if (m[1]) return sp('c', m[1]); if (m[2]) return sp('s', m[2]); if (m[3]) return sp('n', m[3]);
+    const w = m[4], p = prev; prev = w; if (w[0] === '@') return sp('f', w);
+    if (PYK.has(w)) return sp('k', w); if (p === 'def' || p === 'class') return sp('f', w);
+    if (callNext(src, at)) return sp(PYB.has(w) ? 'b' : 'f', w); return PYB.has(w) ? sp('b', w) : esc(w); }); }
+function hlJs(src) { let prev = '';
+  return scan(src, /(\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$))|("(?:\\.|[^"\\\n])*"?|'(?:\\.|[^'\\\n])*'?|`(?:\\.|[^`\\])*`?)|(\b\d[\d_]*(?:\.\d+)?\b)|([A-Za-z_$À-ÿ][\w$À-ÿ]*)/g, (m, src, at) => {
+    if (m[1]) return sp('c', m[1]); if (m[2]) return sp('s', m[2]); if (m[3]) return sp('n', m[3]);
+    const w = m[4], p = prev; prev = w; if (JSK.has(w)) return sp('k', w); if (p === 'function' || p === 'class') return sp('f', w);
+    if (callNext(src, at)) return sp('f', w); return JSB.has(w) ? sp('b', w) : esc(w); }); }
+function hlCss(src) {
+  return scan(src, /(\/\*[\s\S]*?(?:\*\/|$))|("[^"\n]*"?|'[^'\n]*'?)|(#[0-9a-fA-F]{3,8}\b)|(-?\d*\.?\d+(?:px|em|rem|%|vh|vw|s|ms|deg|fr)?\b)|([\w-]+)(?=\s*:(?![^{\n]*\{))|([^{};\n]+?)(?=\s*\{)|(@[\w-]+)/g, m =>
+    m[1] ? sp('c', m[1]) : m[2] ? sp('s', m[2]) : m[3] || m[4] ? sp('n', m[0]) : m[5] ? sp('a', m[5]) : m[6] ? sp('t', m[6]) : sp('k', m[7])); }
+function hlHtml(src) {
+  let o = '', i = 0, m; const re = /<!--[\s\S]*?(?:-->|$)|<\/?[A-Za-z][^>]*>?/g;
+  while ((m = re.exec(src))) { o += esc(src.slice(i, m.index)); const t = m[0]; i = re.lastIndex;
+    if (t.startsWith('<!--')) { o += sp('c', t); continue; }
+    const mm = t.match(/^(<\/?)([A-Za-z][\w-]*)([\s\S]*?)(\/?>)?$/);
+    o += esc(mm[1]) + sp('t', mm[2]) + scan(mm[3] || '', /([^\s=>"']+)(\s*=\s*)?("[^"]*"?|'[^']*'?|[^\s"'>]+)?/g, x => sp('a', x[1]) + (x[2] ? esc(x[2]) : '') + (x[3] ? sp('s', x[3]) : '')) + (mm[4] ? esc(mm[4]) : '');
+    const tag = mm[2].toLowerCase();
+    if (mm[1] === '<' && (tag === 'script' || tag === 'style')) { const end = src.toLowerCase().indexOf('</' + tag, i); const body = src.slice(i, end < 0 ? src.length : end); o += tag === 'script' ? hlJs(body) : hlCss(body); i += body.length; re.lastIndex = i; } }
+  return o + esc(src.slice(i)); }
+const HL = { py: hlPy, js: hlJs, css: hlCss, html: hlHtml };
+function langOf(t) {
+  if (/^\s*(<!--|<!doctype|<\/?[a-z][\w-]*[\s>\/])/i.test(t)) return 'html';
+  if (/\b(def|elif|print|input|import|range|True|False|None)\b|:\s*$/m.test(t) && !/[{};]\s*$/m.test(t)) return 'py';
+  if (/^\s*[^\n{()=]+\{\s*$|^\s*[^\n{()=]+\{[^}]*:[^}]*;/m.test(t) && /[\w-]+\s*:\s*[^;\n]+;/.test(t) && !/\b(function|const|let|var|def)\b|=>/.test(t)) return 'css';
+  if (/\b(const|let|var|function|console\.\w+|document\.|alert)\b|=>|===|;\s*$/m.test(t)) return 'js';
+  return 'py';
+}
+const preText = pre => { const c = pre.cloneNode(true); c.querySelectorAll('br').forEach(b => b.replaceWith('\n')); c.querySelectorAll('div,p').forEach(d => d.before('\n')); return c.textContent; };
+const setCaretAt = (el, off) => { const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT); let n, acc = 0; const r = document.createRange();
+  while ((n = w.nextNode())) { if (acc + n.length >= off) { r.setStart(n, off - acc); break; } acc += n.length; }
+  if (!n) { r.selectNodeContents(el); r.collapse(false); } else r.collapse(true); const s = getSelection(); s.removeAllRanges(); s.addRange(r); };
+function paintPre(pre, live) {
+  let t = preText(pre); if (live && /\n$/.test(t)) return; const lang = langOf(t);
+  const off = live ? textAround(pre)[0].length : -1; if (!live) t = t.replace(/\n+$/, '');
+  const h = HL[lang](t) || '<br>'; pre.dataset.lang = lang; if (pre.innerHTML === h) return; pre.innerHTML = h; if (live) setCaretAt(pre, off);
+}
+// transforma linhas de código soltas (parágrafos) em blocos de código
+const CODE_LINE = [/^(def|class)\s+\w+.*:\s*$/, /^(if|elif|for|while|with|try|except|else|finally)\b.*:\s*(#.*)?$/, /^(import|from)\s+[\w.]+(\s+import\s+[\w*, ]+)?(\s+as\s+\w+)?\s*$/,
+  /^(return|break|continue|pass|raise|del|global)\b/, /^(print|input|len|range|int|str|float)\s*\(/, /^[A-Za-z_][\w.]*(\[[^\]]*\])?\s*([+\-*/%]|\/\/)?=\s*[^=\s].{0,100}$/, /^[A-Za-z_][\w.]*\(.*\)\s*;?$/,
+  /^(const|let|var|function|async function|export|document\.|console\.|window\.)/, /^<\/?[a-zA-Z!][^>]*>?/, /^[.#]?[a-zA-Z][\w\-\s,.#:>*]*\{\s*$/, /^[a-z-]+\s*:\s*[^;]+;\s*$/, /^[\])}]+[;,)]*$/];
+const isCode = t => { t = t.trim(); if (!t || t.length > 160) return false; if (/^[A-ZÀ-Ú][a-zà-ú]+(\s+[a-zà-úA-ZÀ-Ú]+){5,}[.!?]?$/.test(t)) return false; return CODE_LINE.some(r => r.test(t)); };
+function codeify(root) {
+  const kids = [...root.children]; let changed = false;
+  const f = kids.map(k => k.tagName === 'PRE' ? 2 : /^(P|DIV)$/.test(k.tagName) && !k.querySelector('img,table') && isCode(k.textContent) ? 1 : 0);
+  for (let pass = 0; pass < 2; pass++) kids.forEach((k, i) => { if (!f[i] && k.tagName === 'P' && /^#\s\S|^(\/\/|<!--)/.test(k.textContent.trim()) && (f[i - 1] || f[i + 1])) f[i] = 1; });
+  for (let i = 0; i < kids.length;) { if (!f[i]) { i++; continue; } let j = i; while (j < kids.length && f[j]) j++;
+    if (f.slice(i, j).includes(1)) { const run = kids.slice(i, j), pre = document.createElement('pre'); pre.textContent = run.map(k => k.tagName === 'PRE' ? preText(k).replace(/\n+$/, '') : k.textContent.replace(/\u00a0/g, ' ')).join('\n'); run[0].before(pre); run.forEach(k => k.remove()); changed = true; }
+    i = j; }
+  return changed;
+}
+// barra de cada bloco de código: linguagem, rodar e copiar
+function codeUI(ed) {
+  const note = ed.parentNode; let layer = note.querySelector('.codeui'); if (!layer) { layer = document.createElement('div'); layer.className = 'codeui'; note.appendChild(layer); }
+  let raf = 0; const lay = () => { raf = 0; if (!ed.isConnected) return; const pres = [...ed.querySelectorAll('pre')];
+    layer.innerHTML = pres.map((p, i) => { const l = p.dataset.lang || langOf(preText(p)); return `<div class="cbar" style="top:${p.offsetTop}px;left:${p.offsetLeft}px;width:${p.offsetWidth}px"><span class="clang">${LN[l]}</span><span class="sp"></span>${l === 'css' ? '' : `<button data-run="${i}">▶ Rodar</button>`}<button data-copy="${i}">Copiar</button></div>`; }).join(''); };
+  const upd = () => { if (!raf) raf = requestAnimationFrame(lay); };
+  layer.onpointerdown = e => e.preventDefault();
+  layer.onclick = e => { const b = e.target.closest('button'); if (!b) return; const pres = ed.querySelectorAll('pre');
+    if (b.dataset.copy) { const t = preText(pres[b.dataset.copy]).replace(/\n+$/, ''); copyText(t).then(() => toast('Código copiado ✅')); }
+    if (b.dataset.run) runCode(pres[b.dataset.run]); };
+  try { new ResizeObserver(upd).observe(ed); } catch (e) {} addEventListener('resize', upd); upd(); return upd;
+}
+const copyText = t => (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).catch(() => { const ta = document.createElement('textarea'); ta.value = t; document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove(); });
+function runCode(pre) {
+  const code = preText(pre).replace(/\n+$/, ''), lang = pre.dataset.lang || langOf(code);
+  if (lang === 'py') return runPy(code);
+  let doc = '<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">';
+  if (lang === 'html') doc += code;
+  else doc += `<style>body{font:15px/1.5 ui-monospace,Menlo,monospace;margin:12px;color:#222}.e{color:#d12}.w{color:#b60}.l{border-bottom:1px solid #eee;padding:3px 0;white-space:pre-wrap}</style><div id="o"></div><script>(()=>{const o=document.getElementById('o');const f=x=>typeof x==='object'&&x!==null?JSON.stringify(x):String(x);const w=c=>(...a)=>{const d=document.createElement('div');d.className='l '+c;d.textContent=a.map(f).join(' ');o.appendChild(d)};console.log=w('');console.info=w('');console.warn=w('w');console.error=w('e');addEventListener('error',e=>w('e')('Erro: '+e.message+(e.lineno?' (linha '+e.lineno+')':'')))})()<\/script><script>${code.replace(/<\/script/gi, '<\\/script')}<\/script>`;
+  sheet(`<div class="runh"><h3>▶ ${LN[lang]}</h3><span class="sp"></span><button class="btn soft again">↻ De novo</button><button class="ib" data-close aria-label="Fechar">✕</button></div><iframe class="runf" sandbox="allow-scripts allow-modals allow-forms allow-popups"></iframe>`, sh => {
+    sh.classList.add('tall'); const f = sh.querySelector('iframe'); const go = () => { f.srcdoc = doc + `<!--${Date.now()}-->`; }; go(); sh.querySelector('.again').onclick = go; });
+}
+let pyP = null;
+const loadPy = () => { if (pyP) return pyP; pyP = new Promise((ok, no) => { const sc = document.createElement('script'); sc.src = 'https://cdn.jsdelivr.net/pyodide/v0.26.4/full/pyodide.js'; sc.onload = () => loadPyodide().then(ok, no); sc.onerror = () => { sc.remove(); no(new Error('rede')); }; document.head.appendChild(sc); }); pyP.catch(() => { pyP = null; }); return pyP; };
+const PY_DICAS = [[/NameError: name '(.+?)' is not defined/, n => `💡 O nome “${n}” não existe. Confira se escreveu certo ou se criou a variável antes.`], [/IndentationError/, () => '💡 Problema de espaço no começo da linha (indentação). Linhas dentro de if, for, def… precisam do mesmo recuo.'], [/SyntaxError/, () => '💡 Erro de escrita: confira parênteses, aspas e os dois-pontos “:” no fim do if/for/def.'], [/ZeroDivisionError/, () => '💡 Divisão por zero não existe.'], [/TypeError: can only concatenate str/, () => '💡 Para juntar texto com número use str(numero) ou uma f-string.'], [/ValueError: invalid literal for int/, () => '💡 int() recebeu algo que não é número.'], [/EOFError/, () => '💡 O input() ficou sem resposta.']];
+const PY_RUN = `import sys, _relogio
+_n = [0]
+def _tr(f, e, a):
+    _n[0] += 1
+    if _n[0] % 3000 == 0 and _relogio.passou():
+        raise KeyboardInterrupt('demorou demais')
+    return _tr
+_g = {'__name__': '__main__'}
+sys.settrace(_tr)
+try:
+    exec(compile(__codigo, 'seu código', 'exec'), _g)
+finally:
+    sys.settrace(None)
+`;
+function runPy(code) {
+  sheet(`<div class="runh"><h3>▶ Python</h3><span class="sp"></span><button class="btn soft again">↻ De novo</button><button class="ib" data-close aria-label="Fechar">✕</button></div><pre class="pyout"></pre>`, (sh) => {
+    sh.classList.add('tall'); const out = sh.querySelector('.pyout'); let busy = false;
+    const add = (t, c) => { const e = document.createElement('span'); if (c) e.className = c; e.textContent = t; out.appendChild(e); out.scrollTop = out.scrollHeight; };
+    const go = async () => { if (busy) return; busy = true; out.textContent = ''; add('Carregando o Python… (a primeira vez demora um pouquinho)', 'dim');
+      let py; try { py = await loadPy(); } catch (e) { out.textContent = ''; add('Não consegui carregar o Python. Ele precisa de internet na primeira vez. Tente de novo.', 'err'); busy = false; return; }
+      out.textContent = ''; let line = '', fim = Date.now() + 10000; const dec = new TextDecoder();
+      py.setStdout({ write: b => { const t = dec.decode(b, { stream: true }); add(t); line = (line + t).split('\n').pop(); return b.length; } });
+      py.setStderr({ batched: t => add(t + '\n', 'err') });
+      py.setStdin({ stdin: () => { const r = prompt(line.trim() || 'Digite:'); add((r ?? '') + '\n', 'inp'); line = ''; fim = Date.now() + 10000; return r ? r : '\n'; } });
+      py.registerJsModule('_relogio', { passou: () => Date.now() > fim });
+      py.globals.set('__codigo', code);
+      try { await py.runPythonAsync(PY_RUN); add('\n✔ Terminou', 'dim'); }
+      catch (e) { const msg = String(e.message || e); if (/KeyboardInterrupt/.test(msg)) add('\n⏱ Parei o código: passou de 10 segundos. Será que tem um loop infinito (while True)?', 'err');
+        else { const ls = msg.split('\n'), k = ls.findIndex(l => l.includes('"seu código"')); const tb = (k >= 0 ? ls.slice(k) : ls.slice(-3)).join('\n').replace(/File "seu código", line (\d+)(, in <module>)?/g, 'Linha $1'); add('\n' + tb.trim() + '\n', 'err'); const d = PY_DICAS.find(([r]) => r.test(msg)); if (d) add(d[1](...(msg.match(d[0]) || []).slice(1)), 'tip'); } }
+      busy = false; };
+    sh.querySelector('.again').onclick = go; go(); });
+}
+
+/* ---------- imagens, tabelas, links, cores e voz ---------- */
+const saveSel = () => { const s = getSelection(); return s.rangeCount ? s.getRangeAt(0).cloneRange() : null; };
+const restoreSel = r => { const ed = $('.ed'); if (!ed) return; ed.focus({ preventScroll: true }); if (r && ed.contains(r.startContainer)) { const s = getSelection(); s.removeAllRanges(); s.addRange(r); } else placeEnd(ed); };
+const afterEdit = () => { const ed = $('.ed'); if (ed) ed.dispatchEvent(new Event('input')); };
+let noRelock = 0;
+const shrink = f => new Promise((ok, no) => { const rd = new FileReader(); rd.onerror = no; rd.onload = () => { const im = new Image(); im.onerror = no; im.onload = () => {
+  const M = 1400, k = Math.min(1, M / Math.max(im.width, im.height)); if (k === 1 && f.size < 350000 && /png|jpe?g|webp|gif/.test(f.type)) return ok(rd.result);
+  const c = document.createElement('canvas'); c.width = Math.round(im.width * k); c.height = Math.round(im.height * k); const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.drawImage(im, 0, 0, c.width, c.height); ok(c.toDataURL('image/jpeg', .82)); }; im.src = rd.result; }; rd.readAsDataURL(f); });
+function pickImage() {
+  const r = saveSel(), inp = document.createElement('input'); inp.type = 'file'; inp.accept = 'image/*'; noRelock = Date.now() + 120000;
+  inp.onchange = async () => { noRelock = Date.now() + 3000; const f = inp.files[0]; if (!f) return; try { const url = await shrink(f); restoreSel(r); document.execCommand('insertHTML', false, `<img src="${url}" alt="">`); afterEdit(); toast('Imagem adicionada 🖼️'); } catch (e) { toast('Não consegui abrir essa imagem'); } };
+  inp.click();
+}
+function imageMenu(img) {
+  sheet(`<img src="${img.src}" style="width:100%;max-height:40dvh;object-fit:contain;border-radius:14px;background:var(--bg2)"><div class="acts" style="margin-top:12px">${act('full', '🔍', 'Ver em tela cheia')}${act('down', '⬇️', 'Baixar imagem')}${act('rm', '🗑️', 'Apagar imagem', '', 'red')}</div>`, (sh, close) => {
+    sh.addEventListener('click', e => { const b = e.target.closest('[data-a]'); if (!b) return; close(); const a = b.dataset.a;
+      if (a === 'rm') { img.remove(); afterEdit(); toast('Imagem apagada'); }
+      if (a === 'down') { const l = document.createElement('a'); l.href = img.src; l.download = 'imagem.' + (/png/.test(img.src.slice(0, 30)) ? 'png' : 'jpg'); l.click(); }
+      if (a === 'full') { const ov = document.createElement('div'); ov.className = 'imgfull'; ov.innerHTML = `<img src="${img.src}">`; ov.onclick = () => ov.remove(); document.body.appendChild(ov); } }); });
+}
+const cellRow = n => '<tr>' + '<td><br></td>'.repeat(n) + '</tr>';
+function insertTable() { document.execCommand('insertHTML', false, `<table><tbody>${cellRow(3).repeat(3)}</tbody></table><p><br></p>`); const t = [...$('.ed').querySelectorAll('table')].pop(); if (t) { const c = t.querySelector('td'); const r = document.createRange(); r.setStart(c, 0); r.collapse(true); const s = getSelection(); s.removeAllRanges(); s.addRange(r); } afterEdit(); }
+function tableOp(op) {
+  const cell = inside('td,th'); if (!cell) return; const tr = cell.parentNode, tb = cell.closest('table'), ix = cell.cellIndex, cols = tr.cells.length;
+  const put = c => { const r = document.createRange(); r.selectNodeContents(c); r.collapse(true); const s = getSelection(); s.removeAllRanges(); s.addRange(r); };
+  if (op === 'row+') { const n = document.createElement('tr'); n.innerHTML = '<td><br></td>'.repeat(cols); tr.after(n); put(n.cells[ix] || n.cells[0]); }
+  if (op === 'col+') { tb.querySelectorAll('tr').forEach(r => { const c = document.createElement('td'); c.innerHTML = '<br>'; (r.cells[ix] ? r.cells[ix].after(c) : r.appendChild(c)); }); put(tr.cells[ix + 1]); }
+  if (op === 'row-') { if (tb.rows.length < 2) return tableOp('del'); const nx = tr.nextElementSibling || tr.previousElementSibling; tr.remove(); put(nx.cells[Math.min(ix, nx.cells.length - 1)]); }
+  if (op === 'col-') { if (cols < 2) return tableOp('del'); tb.querySelectorAll('tr').forEach(r => r.cells[ix] && r.cells[ix].remove()); put(tr.cells[Math.max(0, ix - 1)]); }
+  if (op === 'del') { const p = document.createElement('p'); p.innerHTML = '<br>'; tb.replaceWith(p); put(p); }
+  afterEdit();
+}
+function linkDialog(a) {
+  const r = saveSel(); a = a || inside('a'); const selText = r ? r.toString() : '';
+  sheet(`<h3>${a ? 'Editar link' : 'Inserir link'}</h3><p class="sub">Endereço de um site</p><input class="fld lu" placeholder="https://..." inputmode="url" autocomplete="off" value="${esc(a ? a.getAttribute('href') : '')}"><input class="fld lt" style="margin-top:10px" placeholder="Texto do link (opcional)" value="${esc(a ? a.textContent : selText)}">
+    <div class="brow">${a ? '<button class="btn ghost rm">Remover link</button>' : '<button class="btn ghost" data-close>Cancelar</button>'}<button class="btn ok">Salvar</button></div>`, (sh, close) => {
+    const lu = sh.querySelector('.lu'), lt = sh.querySelector('.lt'); setTimeout(() => lu.focus(), 120);
+    const ok = () => { let u = lu.value.trim(); if (!u) { lu.focus(); return; } if (!/^(https?:|mailto:)/i.test(u)) u = (/@/.test(u) && !/\//.test(u) ? 'mailto:' : 'https://') + u; const t = lt.value.trim() || u.replace(/^https?:\/\//, ''); close(); restoreSel(r);
+      if (a) { a.setAttribute('href', u); a.textContent = t; } else document.execCommand('insertHTML', false, `<a href="${esc(u)}">${esc(t)}</a>&nbsp;`); afterEdit(); };
+    sh.querySelector('.ok').onclick = ok; lu.addEventListener('keydown', e => { if (e.key === 'Enter') ok(); });
+    const rm = sh.querySelector('.rm'); if (rm) rm.onclick = () => { close(); a.replaceWith(...a.childNodes); afterEdit(); }; });
+}
+function linkMenu(a) {
+  sheet(`<h3 style="word-break:break-all">${esc(a.textContent)}</h3><p class="sub" style="word-break:break-all">${esc(a.getAttribute('href'))}</p><div class="acts">${act('open', '🌐', 'Abrir link')}${act('edit', '✏️', 'Editar link')}${act('copy', '📋', 'Copiar endereço')}${act('rm', '🔗', 'Tirar o link', 'O texto continua', 'red')}</div>`, (sh, close) => {
+    sh.addEventListener('click', e => { const b = e.target.closest('[data-a]'); if (!b) return; close(); const k = b.dataset.a;
+      if (k === 'open') window.open(a.href, '_blank', 'noopener'); if (k === 'copy') copyText(a.getAttribute('href')).then(() => toast('Endereço copiado'));
+      if (k === 'edit') { const r = document.createRange(); r.selectNodeContents(a); const s = getSelection(); s.removeAllRanges(); s.addRange(r); linkDialog(a); }
+      if (k === 'rm') { a.replaceWith(...a.childNodes); afterEdit(); } }); });
+}
+const TXTC = [['', 'Padrão'], ['#e5484d', 'Vermelho'], ['#f76b15', 'Laranja'], ['#c99a06', 'Amarelo'], ['#30a46c', 'Verde'], ['#0c8ce9', 'Azul'], ['#8b5cf6', 'Roxo'], ['#d6409f', 'Rosa'], ['#8b8d98', 'Cinza']];
+const BGC = [['', 'Nenhum'], ['rgba(250, 204, 21, 0.45)', 'Amarelo'], ['rgba(34, 197, 94, 0.32)', 'Verde'], ['rgba(59, 130, 246, 0.3)', 'Azul'], ['rgba(236, 72, 153, 0.3)', 'Rosa'], ['rgba(249, 115, 22, 0.35)', 'Laranja'], ['rgba(139, 92, 246, 0.3)', 'Roxo']];
+function colorDialog() {
+  const r = saveSel();
+  sheet(`<h3>Cores</h3><p class="sub">Selecione o texto antes, ou escolha e continue escrevendo</p><span class="lbl">Cor da letra</span><div class="swatches cl">${TXTC.map(([c, n]) => `<button class="sw tc" data-fc="${c}" title="${n}" aria-label="${n}" style="--c:${c || 'var(--ink)'}">${c ? 'A' : '<s>A</s>'}</button>`).join('')}</div>
+    <span class="lbl">Marca-texto</span><div class="swatches cl">${BGC.map(([c, n]) => `<button class="sw bc" data-bc="${c}" title="${n}" aria-label="${n}" style="--c:${c || 'transparent'}">${c ? '' : '✕'}</button>`).join('')}</div>`, (sh, close) => {
+    sh.addEventListener('click', e => { const f = e.target.closest('[data-fc]'), bk = e.target.closest('[data-bc]'); if (!f && !bk) return; close(); restoreSel(r); const X = (c, v) => document.execCommand(c, false, v); X('styleWithCSS', true);
+      if (f) { const c = f.dataset.fc; if (c) X('foreColor', c); else { X('foreColor', 'rgb(1, 2, 3)'); $('.ed').querySelectorAll('[style*="rgb(1, 2, 3)"],font[color="#010203"]').forEach(el => { el.style.removeProperty('color'); el.removeAttribute('color'); if (!el.getAttribute('style')) el.removeAttribute('style'); if (/^(SPAN|FONT)$/.test(el.tagName) && !el.attributes.length) el.replaceWith(...el.childNodes); }); } }
+      if (bk) X('hiliteColor', bk.dataset.bc || 'transparent');
+      X('styleWithCSS', false); afterEdit(); }); });
+}
+let voiceOn = false, recog = null;
+function voice() {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition, btn = document.querySelector('[data-t=mic]');
+  if (!SR) { toast('Este navegador não tem ditado por voz'); return; }
+  if (voiceOn) { voiceOn = false; recog && recog.stop(); return; }
+  voiceOn = true; let base = saveSel(); btn && btn.classList.add('rec');
+  const bub = document.createElement('div'); bub.className = 'vbub'; bub.innerHTML = '<i></i><span>Ouvindo… pode falar</span><button>Parar</button>'; document.body.appendChild(bub);
+  bub.querySelector('button').onclick = () => { voiceOn = false; recog && recog.stop(); };
+  const end = () => { bub.remove(); btn && btn.classList.remove('rec'); recog = null; };
+  const start = () => { const rc = recog = new SR(); rc.lang = 'pt-BR'; rc.interimResults = true; rc.continuous = false; rc.maxAlternatives = 1;
+    rc.onresult = e => { let fin = '', tmp = ''; for (let i = e.resultIndex; i < e.results.length; i++) { const t = e.results[i][0].transcript; if (e.results[i].isFinal) fin += t; else tmp += t; }
+      bub.querySelector('span').textContent = tmp || 'Ouvindo… pode falar';
+      if (fin.trim()) { restoreSel(base); const s = getSelection(), rg = s.getRangeAt(0), pre = rg.startContainer.nodeType === 3 ? rg.startContainer.textContent.slice(0, rg.startOffset) : '';
+        let t = fin.trim(); if (!pre.trim() || /[.!?]\s*$/.test(pre)) t = t[0].toUpperCase() + t.slice(1); if (pre && !/\s$/.test(pre)) t = ' ' + t;
+        document.execCommand('insertText', false, t); base = saveSel(); afterEdit(); } };
+    rc.onerror = e => { if (e.error === 'not-allowed' || e.error === 'service-not-allowed') { voiceOn = false; toast('Permita o microfone para usar o ditado'); } else if (e.error === 'network') { voiceOn = false; toast('O ditado precisa de internet'); } };
+    rc.onend = () => { if (voiceOn && $('.ed')) { try { start(); } catch (x) { voiceOn = false; end(); } } else { voiceOn = false; end(); } };
+    rc.start(); };
+  try { start(); } catch (e) { voiceOn = false; end(); toast('Não consegui ligar o microfone'); }
+}
+/* ---------- modelos ---------- */
+const E0 = '<br>';
+const TEMPLATES = [
+  ['📚', 'Resumo de matéria', 'Para estudar para a prova', () => `<p><b>Matéria:</b> ${E0}</p><p><b>Data:</b> ${new Date().toLocaleDateString('pt-BR')}</p><h2>Assunto principal</h2><p>${E0}</p><h2>Pontos importantes</h2><ul><li>${E0}</li><li>${E0}</li></ul><h2>Palavras-chave</h2><p>${E0}</p><h2>Dúvidas para perguntar</h2><ul class="todo"><li>${E0}</li></ul>`],
+  ['✅', 'Lista de tarefas', 'Hoje, esta semana e feito', () => `<h2>Hoje</h2><ul class="todo"><li>${E0}</li><li>${E0}</li></ul><h2>Esta semana</h2><ul class="todo"><li>${E0}</li></ul><h2>Um dia</h2><ul class="todo"><li>${E0}</li></ul>`],
+  ['📔', 'Diário', 'Como foi o seu dia', () => `<p><b>${new Date().toLocaleDateString('pt-BR', { weekday: 'long', day: 'numeric', month: 'long' })}</b></p><h2>O que aconteceu hoje</h2><p>${E0}</p><h2>Algo bom 😊</h2><p>${E0}</p><h2>O que eu aprendi</h2><p>${E0}</p><h2>Amanhã eu quero…</h2><ul class="todo"><li>${E0}</li></ul>`],
+  ['🎬', 'Roteiro de vídeo', 'Gancho, partes e final', () => `<p><b>Título:</b> ${E0}</p><p><b>Ideia em uma frase:</b> ${E0}</p><h2>Gancho (primeiros 5 segundos)</h2><p>${E0}</p><h2>Partes do vídeo</h2><ol><li>${E0}</li><li>${E0}</li><li>${E0}</li></ol><h2>Final e chamada</h2><p>${E0}</p><h2>Preciso de</h2><ul class="todo"><li>${E0}</li></ul>`],
+  ['💻', 'Guia de programação', 'Explicação, exemplo e exercício', () => `<h2>O que é</h2><p>${E0}</p><h2>Exemplo</h2><pre>print("Olá, mundo!")</pre><h2>Como funciona</h2><ul><li>${E0}</li></ul><h2>Exercício</h2><ul class="todo"><li>${E0}</li></ul>`],
+  ['💡', 'Ideias', 'Anote tudo sem filtro', () => `<h2>Ideias</h2><ul><li>${E0}</li><li>${E0}</li><li>${E0}</li></ul><h2>A melhor ideia</h2><p>${E0}</p><h2>Próximo passo</h2><ul class="todo"><li>${E0}</li></ul>`],
+  ['📅', 'Planejamento da semana', 'Um espaço para cada dia', () => ['Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado', 'Domingo'].map(d => `<h2>${d}</h2><ul class="todo"><li>${E0}</li></ul>`).join('')],
+  ['🍳', 'Receita', 'Ingredientes e modo de preparo', () => `<p><b>Tempo:</b> ${E0}</p><p><b>Porções:</b> ${E0}</p><h2>Ingredientes</h2><ul class="todo"><li>${E0}</li><li>${E0}</li></ul><h2>Modo de preparo</h2><ol><li>${E0}</li><li>${E0}</li></ol>`],
+  ['📖', 'Leitura de livro', 'Personagens, resumo e nota', () => `<p><b>Livro:</b> ${E0}</p><p><b>Autor:</b> ${E0}</p><h2>Personagens</h2><ul><li>${E0}</li></ul><h2>Resumo</h2><p>${E0}</p><h2>O que eu achei</h2><p>${E0}</p><p><b>Nota:</b> ⭐⭐⭐⭐⭐</p>`]];
+function templateMenu(p) {
+  sheet(`<h3>Modelos prontos</h3><p class="sub">Escolha um e é só preencher</p><div class="acts">${TEMPLATES.map((t, i) => `<button class="act" data-tp="${i}"><span class="ai">${t[0]}</span><span>${t[1]}<small>${t[2]}</small></span></button>`).join('')}</div>`, (sh, close) => {
+    sh.addEventListener('click', e => { const b = e.target.closest('[data-tp]'); if (!b) return; close(); const t = TEMPLATES[b.dataset.tp]; const n = mk('note', p, { name: t[1], html: t[3](), cz: 1 }); n.text = toText(n.html); save(); go('/n/' + n.id); }); });
+}
 
 function viewNote(n) {
   cur = n; S.last = n.id;
@@ -258,8 +631,12 @@ function viewNote(n) {
   $('#main').innerHTML = `<div class="note">${crumbs(path(n.id))}<textarea class="ttl" rows="1" placeholder="Sem título" maxlength="200">${esc(n.name)}</textarea>
     <div class="meta"><span class="m-ed"></span><span class="dot"></span><span class="m-w"></span><span class="dot"></span><span class="m-s ok">Salvo</span></div>
     <div class="ed" contenteditable="true" spellcheck="true" data-ph="Comece a escrever aqui…">${n.html || ''}</div></div>`;
-  const tl = document.createElement('div'); tl.id = 'tools'; tl.innerHTML = `<div class="tin">${TOOLS.map(t => t === '|' ? '<span class="tsep"></span>' : `<button class="tb" data-t="${t[0]}" title="${t[2]}" aria-label="${t[2]}">${t[1]}</button>`).join('')}</div>`; document.body.appendChild(tl);
-  const ttl = $('.ttl'), ed = $('.ed'); tail(ed);
+  const tl = document.createElement('div'); tl.id = 'tools'; tl.innerHTML = `<div class="trow" hidden><span>Tabela</span><button data-tt="row+">+ Linha</button><button data-tt="col+">+ Coluna</button><button data-tt="row-">− Linha</button><button data-tt="col-">− Coluna</button><button data-tt="del" class="red">Apagar</button></div><div class="tin">${TOOLS.map(t => t === '|' ? '<span class="tsep"></span>' : `<button class="tb" data-t="${t[0]}" title="${t[2]}" aria-label="${t[2]}">${t[1]}</button>`).join('')}</div>`; document.body.appendChild(tl);
+  const ttl = $('.ttl'), ed = $('.ed');
+  if (!n.cz) { if (codeify(ed)) { n.html = ed.innerHTML; n.text = toText(n.html); } n.cz = 1; save(); }
+  tail(ed); ed.querySelectorAll('pre').forEach(p => paintPre(p)); const cui = codeUI(ed); let comp = false, pT = 0;
+  const live = () => { clearTimeout(pT); pT = setTimeout(() => { const pr = inside('pre'); if (pr && !comp) { paintPre(pr, true); cui(); } }, 380); };
+  ed.addEventListener('compositionstart', () => { comp = true; }); ed.addEventListener('compositionend', () => { comp = false; live(); });
   const fit = () => { ttl.style.height = 'auto'; ttl.style.height = ttl.scrollHeight + 'px'; }; fit();
   const meta = (saving) => { $('.m-ed').textContent = 'Editado ' + ago(n.updated); $('.m-w').textContent = plural(words(n.text || ''), 'palavra', 'palavras'); const s = $('.m-s'); s.textContent = saving ? 'Salvando…' : 'Salvo'; s.classList.toggle('ok', !saving); };
   meta(false);
@@ -269,15 +646,15 @@ function viewNote(n) {
   ttl.addEventListener('input', () => { fit(); dirty(); const b = $('#bar .bt'); if (b && b.textContent) b.textContent = ttl.value || 'Sem título'; });
   ttl.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); ed.focus(); placeEnd(ed); } });
   ed.addEventListener('blur', () => { if (tail(ed)) dirty(); });
-  ed.addEventListener('input', () => { unwrap(ed); ed.querySelectorAll('ul.todo li.ok').forEach(li => { if (!li.textContent.trim()) li.classList.remove('ok'); }); if (ed.childNodes.length === 1 && ed.firstChild.nodeName === 'BR') ed.innerHTML = ''; dirty(); });
+  ed.addEventListener('input', () => { unwrap(ed); ed.querySelectorAll('ul.todo li.ok').forEach(li => { if (!li.textContent.trim()) li.classList.remove('ok'); }); if (ed.childNodes.length === 1 && ed.firstChild.nodeName === 'BR') ed.innerHTML = ''; if (inside('pre')) live(); cui(); dirty(); });
   ed.addEventListener('paste', e => { const t = e.clipboardData && e.clipboardData.getData('text/plain'); if (t == null) return; e.preventDefault(); pasteText(ed, t); dirty(); });
   ed.addEventListener('beforeinput', e => { const t = e.inputType === 'insertFromPaste' ? (e.dataTransfer && e.dataTransfer.getData('text/plain')) : e.inputType === 'insertText' ? e.data : null; if (!t || !e.cancelable) return; if (e.inputType === 'insertText' && t.indexOf('\n') < 0 && t.length < 200) return; e.preventDefault(); pasteText(ed, t); dirty(); });
   ed.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { const pre = inside('pre'); if (pre && atEnd(pre) && /(^|\n)[ \t]*$/.test(textAround(pre)[0])) { e.preventDefault(); trimEnd(pre); exitAfter(pre); dirty(); return; } }
     if (e.key === 'Tab') { e.preventDefault(); if (inside('li') && !inside('pre')) document.execCommand(e.shiftKey ? 'outdent' : 'indent'); else document.execCommand('insertText', false, '    '); }
     if ((e.ctrlKey || e.metaKey) && e.key === 's') { e.preventDefault(); commit(); toast('Salvo'); } });
-  ed.addEventListener('click', e => { const li = e.target.closest('ul.todo > li'); if (li && e.clientX - li.getBoundingClientRect().left < 28) { li.classList.toggle('ok'); dirty(); } });
-  tl.addEventListener('pointerdown', e => { if (e.target.closest('.tb')) e.preventDefault(); });
-  tl.addEventListener('click', e => { const b = e.target.closest('.tb'); if (!b) return; if (document.activeElement !== ed) { ed.focus(); placeEnd(ed); } fmt(b.dataset.t); unwrap(ed); dirty(); state(); });
+  ed.addEventListener('click', e => { if (e.target.tagName === 'IMG') { imageMenu(e.target); return; } const lk = e.target.closest('a'); if (lk) { e.preventDefault(); linkMenu(lk); return; } const li = e.target.closest('ul.todo > li'); if (li && e.clientX - li.getBoundingClientRect().left < 28) { li.classList.toggle('ok'); dirty(); } });
+  tl.addEventListener('pointerdown', e => { if (e.target.closest('.tb,[data-tt]')) e.preventDefault(); });
+  tl.addEventListener('click', e => { const tt = e.target.closest('[data-tt]'); if (tt) { tableOp(tt.dataset.tt); state(); return; } const b = e.target.closest('.tb'); if (!b) return; if (document.activeElement !== ed) { ed.focus(); placeEnd(ed); } fmt(b.dataset.t); unwrap(ed); dirty(); state(); cui(); });
   const io = new IntersectionObserver(([e]) => { const t = $('#bar .bt'); if (t) t.textContent = e.isIntersecting ? '' : (ttl.value || 'Sem título'); }); io.observe(ttl);
   if (!n.name && !n.html) setTimeout(() => ttl.focus(), 80);
 }
@@ -303,38 +680,38 @@ const pasteText = (ed, t) => {
     const p = document.createElement('p'); p.textContent = ln; frag.appendChild(p); last = p;
   }
   if (!last) return;
+  { const box = document.createElement('div'); box.appendChild(frag); codeify(box); frag0.length = 0; box.querySelectorAll('pre').forEach(x => { const ls = preText(x).replace(/\n+$/, '').split('\n'), m = Math.min(...ls.filter(l => l.trim()).map(l => l.match(/^[ \t]*/)[0].length)); if (m > 0 && m < 99) x.textContent = ls.map(l => l.slice(m)).join('\n'); frag0.push(x); }); last = box.lastElementChild; while (box.firstChild) frag.appendChild(box.firstChild); }
   // split current block at caret and insert blocks in between
   let blk = r.startContainer; while (blk && blk.parentNode !== ed) blk = blk.parentNode;
   if (blk && blk !== ed) { const r2 = document.createRange(); r2.setStart(r.startContainer, r.startOffset); r2.setEndAfter(blk); const after = r2.extractContents(); blk.after(frag); if (!blk.textContent.trim() && !blk.querySelector('img')) blk.remove(); const ab = after.firstElementChild; if (ab && ab.textContent.trim()) last.after(ab); }
   else ed.appendChild(frag);
-  frag0.forEach(pr => { const ls = []; pr.childNodes.forEach(n => n.nodeType === 3 && ls.push(n)); const m = Math.min(...ls.map(n => n.textContent.match(/^[ \t]*/)[0].length)); if (m > 0) ls.forEach(n => n.textContent = n.textContent.slice(m)); });
   const nr = document.createRange(); if (last.tagName === 'PRE') { exitAfter(last); } else { nr.selectNodeContents(last); nr.collapse(false); s.removeAllRanges(); s.addRange(nr); }
   last.scrollIntoView({ block: 'center' });
 };
 const placeEnd = el => { const r = document.createRange(); r.selectNodeContents(el); r.collapse(false); const s = getSelection(); s.removeAllRanges(); s.addRange(r); };
 function fmt(t) {
   const X = (c, v) => document.execCommand(c, false, v);
-  const pre = inside('pre'); if (pre && t !== 'code' && /^(p|h1|h2|quote|ul|ol|todo|hr)$/.test(t)) { trimEnd(pre); exitAfter(pre); if (t === 'p') return; }
+  const pre = inside('pre'); if (pre && t !== 'code' && /^(p|h1|h2|quote|ul|ol|todo|hr|img|table)$/.test(t)) { trimEnd(pre); exitAfter(pre); if (t === 'p') return; }
   const block = tag => X('formatBlock', inside(tag) ? 'p' : tag);
   ({ p: () => X('formatBlock', 'p'), h1: () => block('h1'), h2: () => block('h2'), b: () => X('bold'), i: () => X('italic'), u: () => X('underline'), s: () => X('strikeThrough'),
     mark: () => { const v = document.queryCommandValue('backColor'); X('styleWithCSS', true); X('backColor', /rgba?\(0, 0, 0, 0\)|transparent|^$/.test(v) || !v ? 'rgba(250, 204, 21, 0.45)' : 'transparent'); X('styleWithCSS', false); },
     ul: () => { const u = inside('ul'); if (u && u.classList.contains('todo')) { u.classList.remove('todo'); return; } X('insertUnorderedList'); },
     ol: () => X('insertOrderedList'),
     todo: () => { const u = inside('ul'); if (u && u.classList.contains('todo')) { X('insertUnorderedList'); return; } if (!u) X('insertUnorderedList'); const n = inside('ul'); if (n) n.classList.add('todo'); },
-    quote: () => block('blockquote'), code: () => block('pre'), hr: () => { X('insertHorizontalRule'); }, undo: () => X('undo'), redo: () => X('redo') })[t]();
+    quote: () => block('blockquote'), code: () => block('pre'), hr: () => { X('insertHorizontalRule'); }, img: pickImage, table: () => inside('table') ? toast('Use a barra da tabela para mudar linhas e colunas') : insertTable(), link: () => linkDialog(), color: colorDialog, mic: voice, undo: () => X('undo'), redo: () => X('redo') })[t]();
 }
 function state() {
   const tl = $('#tools'); if (!tl) return;
   const q2 = c => { try { return document.queryCommandState(c); } catch (e) { return false; } };
   const on = { b: q2('bold'), i: q2('italic'), u: q2('underline'), s: q2('strikeThrough'), h1: !!inside('h1'), h2: !!inside('h2'), quote: !!inside('blockquote'), code: !!inside('pre'), ol: !!inside('ol'), todo: !!inside('ul.todo') };
   on.ul = !!inside('ul') && !on.todo;
-  tl.querySelectorAll('.tb').forEach(b => b.classList.toggle('on', !!on[b.dataset.t]));
+  tl.querySelectorAll('.tb').forEach(b => b.classList.toggle('on', !!on[b.dataset.t])); const tr = tl.querySelector('.trow'); if (tr) tr.hidden = !inside('td,th');
 }
-let stT = 0; document.addEventListener('selectionchange', () => { if (!cur || stT) return; stT = requestAnimationFrame(() => { stT = 0; state(); }); });
+let stT = 0, lastPre = null; document.addEventListener('selectionchange', () => { if (!cur || stT) return; stT = requestAnimationFrame(() => { stT = 0; state(); const p = inside('pre'); if (lastPre && lastPre !== p && lastPre.isConnected) { paintPre(lastPre); dispatchEvent(new Event('resize')); } lastPre = p; }); });
 function leaveNote() {
-  const t = $('#tools'); if (t) t.remove();
+  const t = $('#tools'); if (t) t.remove(); if (voiceOn) { voiceOn = false; recog && recog.stop(); }
   if (!cur) return; const n = cur; if (n._commit) n._commit(); delete n._commit; cur = null;
-  if (S.items[n.id] && !n.name && !(n.text || '').trim() && !/<(pre|hr|li)/.test(n.html || '')) { delete S.items[n.id]; save(); }
+  if (S.items[n.id] && !n._sealed && !n.enc && !n.name && !(n.text || '').trim() && !/<(pre|hr|li|img|table)/.test(n.html || '')) { delete S.items[n.id]; save(); }
 }
 addEventListener('visibilitychange', () => { if (document.hidden) { if (cur && cur._commit) cur._commit(); persist(); } });
 addEventListener('pagehide', () => { if (cur && cur._commit) cur._commit(); persist(); });
@@ -345,27 +722,29 @@ function renderSide() {
   if (innerWidth < 980) { $('#side').innerHTML = ''; return; }
   const r = R(), curId = r.b, anc = new Set(curId && I(curId) ? path(curId).map(p => p.id) : []); anc.forEach(x => open.add(x)); if (r.a === 'f') open.add(curId);
   const tree = (pid, dep) => sorted(kids(pid).filter(x => x.type === 'folder')).map(f => { const has = !lockOf(f.id) && kids(f.id).some(x => x.type === 'folder'), op = open.has(f.id);
-    return `<button class="nv ${curId === f.id ? 'cur' : ''}" data-go="/f/${f.id}" style="padding-left:${10 + dep * 16}px"><span class="tw ${op ? 'op' : ''}" data-tw="${f.id}" style="visibility:${has ? 'visible' : 'hidden'}">${IC.chev}</span>${fold(f, 22)}<span>${esc(nm(f))}</span></button>${has && op ? tree(f.id, dep + 1) : ''}`; }).join('');
+    return `<button class="nv ${curId === f.id ? 'cur' : ''}" data-go="/f/${f.id}" data-drop="${f.id}" style="padding-left:${10 + dep * 16}px"><span class="tw ${op ? 'op' : ''}" data-tw="${f.id}" style="visibility:${has ? 'visible' : 'hidden'}">${IC.chev}</span>${fold(f, 22)}<span>${esc(nm(f))}</span></button>${has && op ? tree(f.id, dep + 1) : ''}`; }).join('');
   const tr = all().filter(x => x.trashed).length;
-  $('#side').innerHTML = `<div class="brand"><i>${IC.logo}</i><span class="bn">Pastas Online<small>Criado por Daniel Loquetti</small></span></div><div class="nav"><button class="nv ${!r.a ? 'cur' : ''}" data-go="/">${IC.home}<span>Início</span></button><button class="nv ${r.a === 'buscar' ? 'cur' : ''}" data-go="/buscar">${IC.search}<span>Buscar</span></button><button class="nv ${r.a === 'lixeira' ? 'cur' : ''}" data-go="/lixeira">${IC.trash}<span>Lixeira${tr ? ` <span class="cnt">${tr}</span>` : ''}</span></button></div>
+  $('#side').innerHTML = `<div class="brand"><i>${IC.logo}</i><span class="bn">Pastas Online<small>Criado por Daniel Loquetti</small></span></div><div class="nav"><button class="nv ${!r.a ? 'cur' : ''}" data-go="/" data-drop="">${IC.home}<span>Início</span></button><button class="nv ${r.a === 'buscar' ? 'cur' : ''}" data-go="/buscar">${IC.search}<span>Buscar</span></button><button class="nv ${r.a === 'lixeira' ? 'cur' : ''}" data-go="/lixeira">${IC.trash}<span>Lixeira${tr ? ` <span class="cnt">${tr}</span>` : ''}</span></button></div>
     <div class="side-h">Pastas</div><div class="nav">${tree(null, 0) || '<span style="padding:6px 12px;color:var(--ink3);font-size:13px;font-weight:600">Nenhuma pasta</span>'}</div><span class="sp"></span><button class="nv" data-a="settings">${IC.gear}<span>Ajustes</span></button>`;
 }
 addEventListener('resize', () => { clearTimeout(renderSide.t); renderSide.t = setTimeout(renderSide, 150); });
 
 /* ---------- diálogos ---------- */
 function folderDialog(f, parent) {
-  const isNew = !f; let color = f ? f.color : COLORS[Math.floor(Math.random() * 4)], icon = f ? f.icon : '';
+  const isNew = !f; let color = f ? f.color : COLORS[Math.floor(Math.random() * 4)], icon = f ? f.icon : '', cover = f && f.cover || 0;
   const where = parent ? `dentro de “${esc(nm(I(parent)))}”` : 'no início';
   sheet(`<h3>${isNew ? 'Nova pasta' : 'Editar pasta'}</h3><p class="sub">${isNew ? where : 'Mude o nome, a cor ou o ícone'}</p>
     <div style="display:flex;gap:12px;align-items:center"><span class="pv"></span><input class="fld" maxlength="80" placeholder="Nome da pasta" value="${esc(f ? f.name : '')}" enterkeyhint="done"></div>
     <span class="lbl">Cor</span><div class="swatches">${COLORS.map(c => `<button class="sw" style="--c:${c}" data-c="${c}" aria-pressed="${c === color}"></button>`).join('')}</div>
+    <span class="lbl">Capa</span><div class="covers">${COVERS.map(([bg, n], i) => `<button class="cov" data-cv="${i}" title="${n}" aria-label="${n}" aria-pressed="${(f && f.cover || 0) === i}" style="--c:${color};background:${bg || 'var(--bg2)'}">${i ? '' : '✕'}</button>`).join('')}</div>
     <span class="lbl">Ícone</span><div class="emojis">${EMOJIS.map(e => `<button data-e="${e}" aria-pressed="${e === icon}">${e || '<span style="font-size:12px;font-weight:800;color:var(--ink3)">nada</span>'}</button>`).join('')}</div>
     <div class="brow"><button class="btn ghost" data-close>Cancelar</button><button class="btn ok">${isNew ? 'Criar pasta' : 'Salvar'}</button></div>`, (sh, close) => {
     const inp = sh.querySelector('.fld'), pv = sh.querySelector('.pv'); const paint = () => { pv.innerHTML = fold({ color, icon }, 52); }; paint(); setTimeout(() => { inp.focus(); inp.select(); }, 120);
     sh.addEventListener('click', e => { const c = e.target.closest('[data-c]'), em = e.target.closest('[data-e]');
-      if (c) { color = c.dataset.c; sh.querySelectorAll('[data-c]').forEach(x => x.setAttribute('aria-pressed', x === c)); paint(); }
+      if (c) { color = c.dataset.c; sh.querySelectorAll('[data-c]').forEach(x => x.setAttribute('aria-pressed', x === c)); sh.querySelectorAll('.cov').forEach(x => x.style.setProperty('--c', color)); paint(); }
+      const cv = e.target.closest('[data-cv]'); if (cv) { cover = +cv.dataset.cv; sh.querySelectorAll('[data-cv]').forEach(x => x.setAttribute('aria-pressed', x === cv)); }
       if (em) { icon = em.dataset.e; sh.querySelectorAll('[data-e]').forEach(x => x.setAttribute('aria-pressed', x === em)); paint(); } });
-    const finish = () => { const name = inp.value.trim() || 'Nova pasta'; if (isNew) { const it = mk('folder', parent, { name, color, icon }); if (tmp.lock) { it.lock = tmp.lock; U.add(it.id); save(); } close(); toast(icon === LOCK ? 'Pasta protegida criada 🔒' : 'Pasta criada'); go('/f/' + it.id); } else { const had = !!f.lock; Object.assign(f, { name, color, icon }); if (tmp.lock) f.lock = tmp.lock; if (icon !== LOCK && f.lock) { delete f.lock; U.delete(f.id); } touch(f); save(); close(); if (had && !f.lock) toast('Senha removida da pasta'); else if (!had && f.lock) toast('Pasta protegida com senha 🔒'); render(); } };
+    const finish = () => { const name = inp.value.trim() || 'Nova pasta'; if (isNew) { const it = mk('folder', parent, { name, color, icon }); if (cover) it.cover = cover; if (tmp.lock) { it.lock = tmp.lock; U.add(it.id); save(); } close(); toast(icon === LOCK ? 'Pasta protegida criada 🔒' : 'Pasta criada'); go('/f/' + it.id); } else { const had = !!f.lock; Object.assign(f, { name, color, icon }); if (cover) f.cover = cover; else delete f.cover; if (tmp.lock) f.lock = tmp.lock; if (icon !== LOCK && f.lock) { delete f.lock; U.delete(f.id); } touch(f); save(); close(); if (had && !f.lock) toast('Senha removida da pasta'); else if (!had && f.lock) toast('Pasta protegida com senha 🔒'); render(); } };
     const tmp = { name: f ? f.name : '', type: 'folder', color };
     const ok = () => { if (icon === LOCK && !(f && f.lock) && !tmp.lock) { tmp.name = inp.value.trim() || 'Nova pasta'; tmp.color = color; sheet('<div class="pinbox"></div>', (s2, c2) => pinPad(s2.querySelector('.pinbox'), tmp, 'new', () => { c2(); finish(); }, c2)); return; } finish(); };
     sh.querySelector('.ok').onclick = ok; inp.addEventListener('keydown', e => { if (e.key === 'Enter') ok(); }); });
@@ -383,12 +762,14 @@ function moveDialog(it) {
 function itemMenu(id) {
   const it = I(id); if (!it) return; const F = it.type === 'folder', c = F ? counts(id) : null;
   sheet(`<div style="display:flex;gap:14px;align-items:center;margin:2px 4px 6px">${F ? fold(it, 48) : '<span class="dic"><i></i></span>'}<div style="min-width:0"><h3 style="margin:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(nm(it))}</h3><p class="sub" style="margin:2px 0 0">${F ? ctxt(c) : 'Editado ' + ago(it.updated) + ' · ' + plural(words(it.text || ''), 'palavra', 'palavras')}</p></div></div>
-    <div class="acts">${act('open', F ? '📂' : '📄', 'Abrir')}${act('edit', '✏️', F ? 'Nome, cor e ícone' : 'Renomear')}${act('fav', '⭐', it.fav ? 'Tirar dos favoritos' : 'Favoritar')}${act('move', '📦', 'Mover para…', path(id).map(nm).join(' / ') || 'Início')}${act('dup', '📑', 'Fazer uma cópia')}
+    <div class="acts">${act('open', F ? '📂' : '📄', 'Abrir')}${act('edit', '✏️', F ? 'Nome, cor e ícone' : 'Renomear')}${act('fav', '⭐', it.fav ? 'Tirar dos favoritos' : 'Favoritar')}${act('top', '📌', it.top ? 'Desafixar do topo' : 'Fixar no topo', 'Fica sempre em primeiro')}${F ? '' : act('rem', '⏰', it.rem ? 'Mudar lembrete' : 'Criar lembrete', it.rem ? fmtWhen(it.rem) : 'Te aviso no dia e hora')}${act('move', '📦', 'Mover para…', path(id).map(nm).join(' / ') || 'Início')}${act('dup', '📑', 'Fazer uma cópia')}
     ${F ? '' : act('txt', '⬇️', 'Baixar como texto', 'Arquivo .txt') + (navigator.share ? act('share', '📤', 'Compartilhar') : '')}${act('del', '🗑️', 'Apagar', 'Vai para a lixeira', 'red')}</div>`, (sh, close) => {
     sh.addEventListener('click', e => { const b = e.target.closest('[data-a]'); if (!b) return; const a = b.dataset.a; close();
       if (a === 'open') go((F ? '/f/' : '/n/') + id);
       else if (a === 'edit') withUnlock(id, () => F ? folderDialog(it) : renameNote(it));
       else if (a === 'fav') toggleFav(it);
+      else if (a === 'top') { it.top = !it.top; save(); toast(it.top ? '📌 Fixado no topo' : 'Desafixado'); render(); }
+      else if (a === 'rem') remDialog(it);
       else if (a === 'move') withUnlock(id, () => moveDialog(it));
       else if (a === 'dup') withUnlock(id, () => { const cp = dup(it, it.parent); toast('Cópia criada'); render(); if (!F) go('/n/' + cp.id); });
       else if (a === 'txt') download(`${nm(it)}.txt`, `${nm(it)}\n\n${htmlToPlain(it.html)}`, 'text/plain');
@@ -406,41 +787,54 @@ const htmlToPlain = html => { const d = document.createElement('div'); d.innerHT
 const download = (name, data, type) => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([data], { type })); a.download = name.replace(/[\\/:*?"<>|]/g, '-'); document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500); };
 function createMenu() {
   const p = ctxFolder(), where = p ? `em “${esc(nm(I(p)))}”` : 'no início';
-  sheet(`<h3>Criar</h3><p class="sub">${where}</p><div class="big2"><button data-a="nf">${fold({ color: S.set.acc }, 40)}Nova pasta<small>Para organizar um assunto</small></button><button data-a="nn"><span class="dic" style="width:34px;height:42px"><i></i></span>Novo documento<small>Para escrever o que quiser</small></button></div>`, (sh, close) => {
-    sh.addEventListener('click', e => { const b = e.target.closest('[data-a]'); if (!b) return; close(); b.dataset.a === 'nf' ? folderDialog(null, p) : newNote(p); }); });
+  sheet(`<h3>Criar</h3><p class="sub">${where}</p><div class="big2"><button data-a="nf">${fold({ color: S.set.acc }, 40)}Nova pasta<small>Para organizar um assunto</small></button><button data-a="nn"><span class="dic" style="width:34px;height:42px"><i></i></span>Novo documento<small>Para escrever o que quiser</small></button><button data-a="tp" class="wide"><span style="font-size:26px">📋</span>Usar um modelo<small>Resumo, diário, roteiro, receita…</small></button></div>`, (sh, close) => {
+    sh.addEventListener('click', e => { const b = e.target.closest('[data-a]'); if (!b) return; close(); b.dataset.a === 'nf' ? folderDialog(null, p) : b.dataset.a === 'tp' ? templateMenu(p) : newNote(p); }); });
 }
 const newNote = p => { const n = mk('note', p); go('/n/' + n.id); };
 
 /* ---------- ajustes e backup ---------- */
 function settings() {
   const notes = all().filter(x => x.type === 'note' && !x.trashed).length, size = new Blob([JSON.stringify(S)]).size;
+  const tile = ([k, l]) => `<button class="thm" data-th="${k}" data-pv="${k === 'auto' ? (mq.matches ? 'dark' : 'light') : k}" aria-pressed="${S.set.theme === k}"><span class="tp"><i></i><i></i><i></i></span>${l}</button>`;
   sheet(`<h3>Ajustes</h3><p class="sub">Deixe o Pastas Online do seu jeito</p>
-    <span class="lbl">Tema</span><div class="seg" data-g="theme">${[['auto', 'Automático'], ['light', 'Claro'], ['dark', 'Escuro']].map(([k, l]) => `<button data-v="${k}" aria-pressed="${S.set.theme === k}">${l}</button>`).join('')}</div>
+    <span class="lbl">Tema</span><div class="thgrid">${THEMES.map(tile).join('')}</div>
     <span class="lbl">Cor principal</span><div class="swatches">${ACCENTS.map(c => `<button class="sw" style="--c:${c}" data-acc="${c}" aria-pressed="${c === S.set.acc}"></button>`).join('')}</div>
+    <span class="lbl">Tamanho da letra dos documentos</span><div class="seg" data-g="fs">${[['p', 'P', 13], ['m', 'M', 16], ['g', 'G', 19], ['gg', 'GG', 22]].map(([k, l, z]) => `<button data-v="${k}" aria-pressed="${(S.set.fs || 'm') === k}"><span style="font-family:var(--txt);font-size:${z}px">Aa</span> <small>${l}</small></button>`).join('')}</div>
     <span class="lbl">Ordenar por</span><div class="seg" data-g="sort">${[['nome', 'Nome (A–Z)'], ['recentes', 'Mais recentes']].map(([k, l]) => `<button data-v="${k}" aria-pressed="${S.set.sort === k}">${l}</button>`).join('')}</div>
-    <span class="lbl">Seus dados</span><div class="acts">${act('backup', '💾', 'Baixar backup', 'Guarde uma cópia de tudo em um arquivo')}${act('restore', '📥', 'Restaurar backup', 'Abrir um arquivo de backup do Pastas Online')}${act('trash', '🧺', 'Lixeira', plural(all().filter(x => x.trashed).length, 'item', 'itens'))}</div>
-    <p class="sub" style="margin-top:12px">${plural(notes, 'documento', 'documentos')} · ${(size / 1024).toFixed(size > 10240 ? 0 : 1)} KB · salvo só neste aparelho</p>
+    <span class="lbl">Backup e outros aparelhos</span><div class="acts">${act('drive', '☁️', 'Salvar no Google Drive', 'Escolha “Drive” na lista que abrir')}${act('backup', '💾', 'Baixar backup', 'Guarda um arquivo no celular')}${act('restore', '📥', 'Restaurar ou juntar backup', 'Também serve para passar para outro aparelho')}${act('bkrem', '🔔', 'Lembrar de fazer backup', S.set.bkRemind === false ? 'Desligado' : 'Ligado: aviso depois de 7 dias')}${act('trash', '🧺', 'Lixeira', plural(all().filter(x => x.trashed).length, 'item', 'itens'))}</div>
+    <p class="sub" style="margin-top:12px">${plural(notes, 'documento', 'documentos')} · ${(size / 1024).toFixed(size > 10240 ? 0 : 1)} KB · ${S.set.lastBackup ? 'último backup ' + ago(S.set.lastBackup) : 'nenhum backup ainda'}</p>
     <p class="foot" style="margin-top:8px">Pastas Online · Criado por Daniel Loquetti</p><input type="file" accept=".json,application/json" hidden>`, (sh, close) => {
-    sh.addEventListener('click', e => { const sg = e.target.closest('.seg button'); if (sg) { const g = sg.parentNode.dataset.g; S.set[g] = sg.dataset.v; sg.parentNode.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x === sg)); save(); applyTheme(); render(); return; }
+    sh.addEventListener('click', e => {
+      const th = e.target.closest('[data-th]'); if (th) { S.set.theme = th.dataset.th; sh.querySelectorAll('[data-th]').forEach(x => x.setAttribute('aria-pressed', x === th)); save(); applyTheme(); return; }
+      const sg = e.target.closest('.seg button'); if (sg) { const g = sg.parentNode.dataset.g; S.set[g] = sg.dataset.v; sg.parentNode.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x === sg)); save(); applyTheme(); render(); return; }
       const ac = e.target.closest('[data-acc]'); if (ac) { S.set.acc = ac.dataset.acc; sh.querySelectorAll('[data-acc]').forEach(x => x.setAttribute('aria-pressed', x === ac)); save(); applyTheme(); return; }
-      const b = e.target.closest('[data-a]'); if (!b) return;
-      if (b.dataset.a === 'backup') { const L = all().find(x => x.lock && !x.trashed && !U.has(x.id)); if (L) { close(); toast('Digite a senha das pastas protegidas para fazer o backup'); withUnlock(L.id, () => settings()); return; } const d = new Date(); download(`pastas-online-backup-${d.toISOString().slice(0, 10)}.json`, JSON.stringify({ app: 'pastas-online', v: 1, saved: Date.now(), items: S.items, set: S.set }), 'application/json'); toast('Backup baixado'); }
-      if (b.dataset.a === 'restore') sh.querySelector('input[type=file]').click();
-      if (b.dataset.a === 'trash') { close(); go('/lixeira'); } });
-    sh.querySelector('input[type=file]').onchange = async e => { const f = e.target.files[0]; if (!f) return; try { const d = JSON.parse(await f.text()); if ((d.app !== 'pastas-online' && d.app !== 'gaveta') || !d.items) throw 0; close(); confirmBox('Restaurar backup?', `O backup tem ${Object.values(d.items).filter(x => x.type === 'note').length} documentos. Tudo o que está no Pastas Online agora será trocado por ele.`, 'Restaurar', () => { S.items = clean(d.items); S.set = Object.assign(S.set, d.set || {}); S.seeded = true; persist(); applyTheme(); go('/'); toast('Backup restaurado'); }); } catch (err) { toast('Esse arquivo não é um backup do Pastas Online'); } };
+      const b = e.target.closest('[data-a]'); if (!b) return; const a = b.dataset.a;
+      if (a === 'drive' || a === 'backup') { close(); doBackup(a); }
+      if (a === 'restore') { noRelock = Date.now() + 120000; sh.querySelector('input[type=file]').click(); }
+      if (a === 'bkrem') { S.set.bkRemind = S.set.bkRemind === false; save(); b.querySelector('small').textContent = S.set.bkRemind ? 'Ligado: aviso depois de 7 dias' : 'Desligado'; render(); }
+      if (a === 'trash') { close(); go('/lixeira'); } });
+    sh.querySelector('input[type=file]').onchange = async e => { const f = e.target.files[0]; if (!f) return; try { const d = JSON.parse(await f.text()); if ((d.app !== 'pastas-online' && d.app !== 'gaveta') || !d.items) throw 0; close(); restoreFrom(d); } catch (err) { toast('Esse arquivo não é um backup do Pastas Online'); } };
   });
 }
 function confirmBox(t, p, ok, fn, red = false) { sheet(`<h3>${t}</h3><p class="sub" style="font-size:15px;line-height:1.5">${p}</p><div class="brow"><button class="btn ghost" data-close>Cancelar</button><button class="btn ${red ? 'red' : ''} ok">${ok}</button></div>`, (sh, close) => { sh.querySelector('.ok').onclick = () => { close(); fn(); }; }); }
 // limpa o HTML vindo de um arquivo de backup: só formatação simples, nada de scripts
-const OKTAG = new Set(['P', 'DIV', 'BR', 'H1', 'H2', 'H3', 'B', 'STRONG', 'I', 'EM', 'U', 'S', 'STRIKE', 'UL', 'OL', 'LI', 'BLOCKQUOTE', 'PRE', 'CODE', 'HR', 'SPAN', 'MARK', 'A', 'FONT']);
+const OKTAG = new Set(['P', 'DIV', 'BR', 'H1', 'H2', 'H3', 'B', 'STRONG', 'I', 'EM', 'U', 'S', 'STRIKE', 'UL', 'OL', 'LI', 'BLOCKQUOTE', 'PRE', 'CODE', 'HR', 'SPAN', 'MARK', 'A', 'FONT', 'IMG', 'TABLE', 'THEAD', 'TBODY', 'TR', 'TD', 'TH']);
+const okColor = v => /^(#[0-9a-f]{3,8}|rgba?\([\d\s.,%]+\)|transparent|[a-z]{3,20})$/i.test(v.trim());
 function sanitize(html) {
   const d = new DOMParser().parseFromString(`<body>${html || ''}</body>`, 'text/html').body;
   const walk = el => { [...el.children].forEach(c => { if (!OKTAG.has(c.tagName)) { if (/^(SCRIPT|STYLE|IFRAME|OBJECT|EMBED|SVG|MATH|TEMPLATE|LINK|META)$/.test(c.tagName)) c.remove(); else { walk(c); c.replaceWith(...c.childNodes); } return; }
-    [...c.attributes].forEach(a => { const n = a.name.toLowerCase(); if (n === 'class' && /^(todo|ok)( (todo|ok))?$/.test(a.value)) return; if (n === 'style') { const m = a.value.match(/background-color:\s*([^;]+)/i); if (m && /^[#\w(),.\s%]+$/.test(m[1])) { c.setAttribute('style', `background-color: ${m[1].trim()}`); return; } } if (n === 'href' && c.tagName === 'A' && /^https?:/i.test(a.value)) return; c.removeAttribute(a.name); }); walk(c); }); };
+    if (c.tagName === 'IMG' && !/^data:image\/(png|jpe?g|webp|gif);base64,[a-z0-9+/=\s]+$/i.test(c.getAttribute('src') || '')) { c.remove(); return; }
+    [...c.attributes].forEach(a => { const n = a.name.toLowerCase(), v = a.value;
+      if (n === 'class' && (/^(todo|ok)( (todo|ok))?$/.test(v) || (c.tagName === 'SPAN' && /^tk-[a-z]$/.test(v)))) return;
+      if (n === 'data-lang' && c.tagName === 'PRE' && /^(py|js|html|css)$/.test(v)) return;
+      if (n === 'src' && c.tagName === 'IMG') return;
+      if (n === 'color' && c.tagName === 'FONT' && okColor(v)) return;
+      if (n === 'style') { const out = []; for (const k of ['color', 'background-color']) { const m = v.match(new RegExp('(?:^|;)\\s*' + k + ':\\s*([^;]+)', 'i')); if (m && okColor(m[1])) out.push(`${k}: ${m[1].trim()}`); } if (out.length) { c.setAttribute('style', out.join('; ')); return; } }
+      if (n === 'href' && c.tagName === 'A' && /^(https?:|mailto:)/i.test(v)) return; c.removeAttribute(a.name); }); walk(c); }); };
   walk(d); return d.innerHTML;
 }
-function clean(items) { const out = {}; for (const [k, v] of Object.entries(items)) { if (!v || typeof v !== 'object' || !/^(folder|note)$/.test(v.type)) continue; const it = { id: String(v.id || k), type: v.type, name: String(v.name || '').slice(0, 200), parent: v.parent ? String(v.parent) : null, created: +v.created || Date.now(), updated: +v.updated || Date.now(), fav: !!v.fav };
-    if (v.trashed) it.trashed = +v.trashed || Date.now(); if (v.type === 'folder') { it.color = /^#[0-9a-f]{3,8}$/i.test(v.color) ? v.color : COLORS[0]; it.icon = EMOJIS.includes(v.icon) ? v.icon : ''; if (v.lock && /^[0-9a-f]{32}$/.test(v.lock.salt) && /^[0-9a-f]{64}$/.test(v.lock.hash)) it.lock = { salt: v.lock.salt, hash: v.lock.hash }; } else { it.html = sanitize(v.html); it.text = toText(it.html); } out[it.id] = it; }
+function clean(items) { const out = {}; for (const [k, v] of Object.entries(items)) { if (!v || typeof v !== 'object' || !/^(folder|note)$/.test(v.type)) continue; const it = { id: String(v.id || k), type: v.type, name: String(v.name || '').slice(0, 200), parent: v.parent ? String(v.parent) : null, created: +v.created || Date.now(), updated: +v.updated || Date.now(), fav: !!v.fav }; if (v.top) it.top = true; if (+v.rem > 0) it.rem = +v.rem; if (v.cz) it.cz = 1; const okEnc = e => e && typeof e === 'object' && /^[0-9a-f]{32}$/.test(e.s) && /^[A-Za-z0-9+/=]{8,40}$/.test(e.iv) && /^[A-Za-z0-9+/=]+$/.test(e.d); if (okEnc(v.enc)) it.enc = { s: v.enc.s, iv: v.enc.iv, d: v.enc.d };
+    if (v.trashed) it.trashed = +v.trashed || Date.now(); if (v.type === 'folder') { it.color = /^#[0-9a-f]{3,8}$/i.test(v.color) ? v.color : COLORS[0]; it.icon = EMOJIS.includes(v.icon) ? v.icon : ''; if (+v.cover > 0 && +v.cover < COVERS.length) it.cover = +v.cover; if (v.lock && /^[0-9a-f]{32}$/.test(v.lock.salt) && /^[0-9a-f]{64}$/.test(v.lock.hash)) it.lock = { salt: v.lock.salt, hash: v.lock.hash }; } else { it.html = it.enc ? '' : sanitize(v.html); it.text = toText(it.html); } if (it.enc) it.name = ''; out[it.id] = it; }
   for (const it of Object.values(out)) if (it.parent && !out[it.parent]) it.parent = null; return out; }
 
 /* ---------- cliques ---------- */
@@ -452,24 +846,26 @@ document.addEventListener('click', e => {
   const g = e.target.closest('[data-go]'); if (g) { go(g.dataset.go); return; }
   const o = e.target.closest('[data-open]'); if (o) { const it = I(o.dataset.open); if (it) go((it.type === 'folder' ? '/f/' : '/n/') + it.id); return; }
   const a = e.target.closest('[data-a]'); if (!a) return; const id = a.dataset.id;
-  ({ lockall: () => { U.clear(); const r = R(); const it = I(r.b); const L = it && lockOf(it.id); go(L ? upOf(L) : '/'); toast('Pastas trancadas 🔒'); }, settings, newfolder: () => folderDialog(null, ctxFolder()), newnote: () => newNote(ctxFolder()), fav: () => toggleFav(I(id)),
+  ({ drive: () => doBackup('drive'), bkno: () => { S.set.bkSnooze = Date.now(); save(); render(); }, lockall: () => { const r = R(); const it = I(r.b); relockAll().then(() => { const L = it && lockOf(it.id); go(L ? upOf(L) : '/'); render(); toast('Pastas trancadas 🔒'); }); }, settings, newfolder: () => folderDialog(null, ctxFolder()), newnote: () => newNote(ctxFolder()), fav: () => toggleFav(I(id)),
     restore: () => { const it = I(id); delete it.trashed; if (it.parent && (!I(it.parent) || !alive(I(it.parent)))) it.parent = null; touch(it); save(); toast('Restaurado'); render(); },
     kill: () => { const it = I(id); confirmBox('Apagar de vez?', `“${esc(nm(it))}”${it.type === 'folder' ? ' e tudo dentro dela' : ''} será apagado para sempre.`, 'Apagar', () => { desc(id).forEach(x => delete S.items[x.id]); delete S.items[id]; save(); render(); }, true); },
     emptytrash: () => confirmBox('Esvaziar a lixeira?', 'Tudo que está na lixeira será apagado para sempre.', 'Esvaziar', () => { all().filter(x => x.trashed).forEach(x => { desc(x.id).forEach(y => delete S.items[y.id]); delete S.items[x.id]; }); save(); render(); toast('Lixeira esvaziada'); }, true) })[a.dataset.a]?.();
 });
 document.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.matches && e.target.matches('[data-open]')) e.target.click(); });
-// segurar o dedo num cartão abre as opções
+// segurar o dedo num cartão: solta parado = opções; arrasta = mover para outra pasta
 let pressT = null, pressed = false, px = 0, py = 0;
-document.addEventListener('pointerdown', e => { pressed = false; const c = e.target.closest('[data-open]'); if (!c || e.target.closest('[data-more]')) return; px = e.clientX; py = e.clientY;
-  pressT = setTimeout(() => { pressT = null; pressed = true; try { navigator.vibrate && navigator.vibrate(12); } catch (x) {} itemMenu(c.dataset.open); }, 520); });
-document.addEventListener('pointermove', e => { if (pressT && Math.hypot(e.clientX - px, e.clientY - py) > 8) { clearTimeout(pressT); pressT = null; } });
-['pointerup', 'pointercancel'].forEach(ev => document.addEventListener(ev, () => { clearTimeout(pressT); pressT = null; }));
+document.addEventListener('pointerdown', e => { pressed = false; const c = e.target.closest('[data-open]'); if (!c || e.target.closest('[data-more]') || e.button > 0) return; px = e.clientX; py = e.clientY;
+  pressT = setTimeout(() => { pressT = null; pressed = true; try { navigator.vibrate && navigator.vibrate(14); } catch (x) {} c.classList.add('lift'); drag = { id: c.dataset.open, card: c, moving: false }; }, 450); });
+document.addEventListener('pointermove', e => { if (pressT && Math.hypot(e.clientX - px, e.clientY - py) > 8) { clearTimeout(pressT); pressT = null; }
+  if (drag) { if (!drag.moving && Math.hypot(e.clientX - px, e.clientY - py) > 10) dragStart(e, drag.card); if (drag.moving) dragMove(e); } });
+document.addEventListener('pointerup', () => { clearTimeout(pressT); pressT = null; if (drag) dragEnd(true); });
+document.addEventListener('pointercancel', () => { clearTimeout(pressT); pressT = null; if (drag) dragEnd(false); });
 document.addEventListener('click', e => { if (pressed) { pressed = false; e.stopPropagation(); e.preventDefault(); } }, true);
 document.addEventListener('contextmenu', e => { if (e.target.closest('[data-open]')) e.preventDefault(); });
 $('#fab').addEventListener('click', createMenu);
 
 /* ---------- início ---------- */
 try { document.execCommand('defaultParagraphSeparator', false, 'p'); } catch (e) {}
-load().then(() => { applyTheme(); render(); });
+load().then(() => { applyTheme(); render(); setTimeout(remCheck, 600); });
 if ('serviceWorker' in navigator) addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
 })();
