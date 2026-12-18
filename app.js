@@ -129,12 +129,11 @@ function viewHome() {
   bar(`<div class="brand"><i>${IC.logo}</i><span class="bn">Pastas Online<small>Criado por Daniel Loquetti</small></span></div><span class="sp"></span><button class="ib bar-menu" data-go="/buscar" aria-label="Buscar">${IC.search}</button><button class="ib" data-a="settings" aria-label="Ajustes">${IC.gear}</button>`);
   const h = new Date().getHours(), hi = h < 5 ? 'Boa noite' : h < 12 ? 'Bom dia' : h < 18 ? 'Boa tarde' : 'Boa noite';
   const notes = all().filter(x => x.type === 'note' && alive(x)), folders = all().filter(x => x.type === 'folder' && alive(x));
-  const favs = sorted(all().filter(x => x.fav && alive(x))), rec = notes.slice().sort((a, b) => b.updated - a.updated).slice(0, 3);
+  const favs = sorted(all().filter(x => x.fav && alive(x)));
   const rk = sorted(kids(null)), rf = rk.filter(x => x.type === 'folder'), rd = rk.filter(x => x.type === 'note');
   let o = `<div class="hero"><h1>${hi}! 👋</h1><p>${plural(folders.length, 'pasta', 'pastas')} · ${plural(notes.length, 'documento', 'documentos')}</p></div>
     <div class="search" data-go="/buscar">${IC.search}<input placeholder="Buscar nas suas pastas e textos" readonly tabindex="-1"></div>`;
   if (favs.length) o += `<section class="sec"><div class="sh"><h2>⭐ Favoritos</h2></div>${favs.some(x => x.type === 'folder') ? `<div class="fgrid">${favs.filter(x => x.type === 'folder').map(fcard).join('')}</div>` : ''}${favs.some(x => x.type === 'note') ? `<div class="dlist" style="margin-top:12px">${favs.filter(x => x.type === 'note').map(x => dcard(x, { path: true })).join('')}</div>` : ''}</section>`;
-  if (rec.length) o += `<section class="sec"><div class="sh"><h2>Editados por último</h2></div><div class="dlist">${rec.map(x => dcard(x, { path: true })).join('')}</div></section>`;
   o += `<section class="sec"><div class="sh"><h2>Minhas pastas</h2><button data-a="newfolder">+ Nova pasta</button></div>${rf.length ? `<div class="fgrid">${rf.map(fcard).join('')}</div>` : emptyBox('🗂️', 'Nenhuma pasta ainda', 'Crie uma pasta para cada assunto: escola, programação, ideias…', '<button class="btn" data-a="newfolder">Criar pasta</button>')}</section>`;
   if (rd.length) o += `<section class="sec"><div class="sh"><h2>Documentos soltos</h2></div><div class="dlist">${rd.map(x => dcard(x)).join('')}</div></section>`;
   o += `<p class="foot">Criado por Daniel Loquetti · Tudo salvo neste aparelho</p>`;
