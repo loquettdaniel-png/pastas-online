@@ -13,7 +13,7 @@ const coll = new Intl.Collator('pt-BR', { numeric: true, sensitivity: 'base' });
 let S = { items: {}, set: { theme: 'auto', acc: ACCENTS[0], sort: 'nome' } };
 const idb = {
   db: null,
-  open() { return new Promise((res, rej) => { try { const r = indexedDB.open('pastas-online', 1); r.onupgradeneeded = () => r.result.createObjectStore('kv'); r.onsuccess = () => res(this.db = r.result); r.onerror = () => rej(r.error); } catch (e) { rej(e); } }); },
+  open() { return new Promise((res, rej) => { try { const r = indexedDB.open('pastas-online', 2); r.onupgradeneeded = () => { const d = r.result; if (!d.objectStoreNames.contains('kv')) d.createObjectStore('kv'); if (!d.objectStoreNames.contains('ph')) d.createObjectStore('ph'); }; r.onsuccess = () => res(this.db = r.result); r.onerror = () => rej(r.error); } catch (e) { rej(e); } }); },
   get(k) { return new Promise((res, rej) => { const q = this.db.transaction('kv').objectStore('kv').get(k); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); }); },
   put(k, v) { return new Promise((res, rej) => { const t = this.db.transaction('kv', 'readwrite'); t.objectStore('kv').put(v, k); t.oncomplete = res; t.onerror = () => rej(t.error); }); }
 };
@@ -38,13 +38,13 @@ const kids = pid => all().filter(it => (it.parent || null) === (pid || null) && 
 const sorted = list => list.slice().sort((a, b) => (!!b.top - !!a.top) || S.set.sort === 'recentes' ? b.updated - a.updated : coll.compare(a.name || 'Sem título', b.name || 'Sem título'));
 const path = id => { const out = []; for (let x = I(id); x && x.parent; x = I(x.parent)) { const p = I(x.parent); if (!p) break; out.unshift(p); } return out; };
 const desc = id => { const out = []; const st = [id]; while (st.length) { const c = st.pop(); for (const it of all()) if (it.parent === c) { out.push(it); st.push(it.id); } } return out; };
-const counts = fid => { const k = kids(fid); return { f: k.filter(x => x.type === 'folder').length, d: k.filter(x => x.type === 'note').length }; };
+const counts = fid => { const k = kids(fid); return { f: k.filter(x => x.type === 'folder').length, d: k.filter(x => x.type === 'note').length, p: k.filter(x => x.type === 'photo').length }; };
 const deepCount = fid => desc(fid).filter(x => x.type === 'note' && !x.trashed).length;
-const nm = it => it.name || (it.type === 'note' ? 'Sem título' : 'Pasta sem nome');
+const nm = it => it.name || (it.type === 'note' ? 'Sem título' : it.type === 'photo' ? 'Foto' : 'Pasta sem nome');
 const touch = it => { it.updated = Date.now(); it._dirty = 1; };
 const mk = (type, parent, extra = {}) => { const it = Object.assign({ id: uid(), type, name: '', parent: parent || null, created: Date.now(), updated: Date.now() }, type === 'folder' ? { color: COLORS[0], icon: '' } : { html: '', text: '' }, extra); S.items[it.id] = it; save(); return it; };
 const plural = (n, s, p) => `${n} ${n === 1 ? s : p}`;
-const ctxt = c => [c.f && plural(c.f, 'pasta', 'pastas'), c.d && plural(c.d, 'documento', 'documentos')].filter(Boolean).join(' · ') || 'Vazia';
+const ctxt = c => [c.f && plural(c.f, 'pasta', 'pastas'), c.d && plural(c.d, 'documento', 'documentos'), c.p && plural(c.p, 'foto', 'fotos')].filter(Boolean).join(' · ') || 'Vazia';
 
 /* ---------- criptografia das pastas com senha (AES-GCM, chave tirada da senha) ---------- */
 const K = new Map();
@@ -57,16 +57,17 @@ async function openBox(key, enc) { const d = await crypto.subtle.decrypt({ name:
 async function openKeys(f, pin) {
   const key = await deriveKey(pin, f.lock.salt); K.set(f.lock.salt, key);
   for (const x of all()) { const L = encLockOf(x); if (!x._sealed || !x.enc || !L || L.lock.salt !== f.lock.salt) continue;
-    try { const o = await openBox(key, x.enc); x.name = o.name || ''; if (x.type === 'note') { x.html = o.html || ''; x.text = toText(x.html); } delete x._sealed; } catch (e) {} }
+    try { const o = await openBox(key, x.enc); x.name = o.name || ''; if (x.type === 'note') { x.html = o.html || ''; x.text = toText(x.html); } if (x.type === 'photo') x.thumb = o.thumb || ''; delete x._sealed; } catch (e) {} }
 }
-const wipe = x => { x._sealed = true; x.name = ''; if (x.type === 'note') { x.html = ''; x.text = ''; } };
+const wipe = x => { x._sealed = true; x.name = ''; if (x.type === 'note') { x.html = ''; x.text = ''; } if (x.type === 'photo') x.thumb = ''; };
 async function serialize() {
+  try { await syncPhotos(); } catch (e) {}
   const items = {};
   for (const x of all()) {
     const L = encLockOf(x), o = {}; for (const k of Object.keys(x)) if (k[0] !== '_') o[k] = x[k];
     if (L) { const key = K.get(L.lock.salt);
-      if (key && !x._sealed && (x._dirty || !x.enc || x.enc.s !== L.lock.salt)) { try { x.enc = await sealBox(key, { name: x.name || '', html: x.html || '' }, L.lock.salt); delete x._dirty; } catch (e) {} }
-      if (x.enc) { o.enc = x.enc; o.name = ''; if (x.type === 'note') { o.html = ''; o.text = ''; } }
+      if (key && !x._sealed && (x._dirty || !x.enc || x.enc.s !== L.lock.salt)) { try { x.enc = await sealBox(key, { name: x.name || '', html: x.html || '', thumb: x.thumb || '' }, L.lock.salt); delete x._dirty; } catch (e) {} }
+      if (x.enc) { o.enc = x.enc; o.name = ''; if (x.type === 'note') { o.html = ''; o.text = ''; } if (x.type === 'photo') o.thumb = ''; }
     } else if (x.enc && !x._sealed) { delete x.enc; delete o.enc; }
     items[x.id] = o;
   }
@@ -78,7 +79,7 @@ async function relockAll() {
   if (inLock) { delete c._commit; cur = null; const t = $('#tools'); if (t) t.remove(); $('#main').innerHTML = ''; }
   await persist();
   for (const x of all()) if (x.enc && encLockOf(x)) wipe(x);
-  K.clear(); U.clear(); tagCache.clear();
+  K.clear(); U.clear(); tagCache.clear(); phCache.clear(); if (phvClose) phvClose(true);
 }
 /* ---------- pastas com senha ---------- */
 const LOCK = '🔒', U = new Set();
@@ -299,7 +300,7 @@ const COVERS = [['', 'Nenhuma'], ['linear-gradient(135deg,var(--c),color-mix(in 
   ['linear-gradient(135deg,#14532d,#22c55e)', 'Floresta'], ['linear-gradient(135deg,#f59f00,#f97316,#e5484d)', 'Fogo']];
 const coverBg = it => it && it.cover && COVERS[it.cover] ? COVERS[it.cover][0] : '';
 const DAY = 864e5;
-async function backupJSON() { await persist(); const d = await serialize(); return JSON.stringify({ app: 'pastas-online', v: 2, saved: Date.now(), items: d.items, set: S.set }); }
+async function backupJSON() { await persist(); const d = await serialize(), photos = {}; for (const x of Object.values(d.items)) if (x.type === 'photo' && idb.db) { const r = await ph.get(x.id).catch(() => null); if (r) photos[x.id] = r; } return JSON.stringify({ app: 'pastas-online', v: 3, saved: Date.now(), items: d.items, set: S.set, photos }); }
 const backupName = () => `pastas-online-backup-${new Date().toISOString().slice(0, 10)}.json`;
 // antes do backup, conteúdo antigo de pasta com senha que ainda não foi protegido precisa da senha
 const needsSealing = () => { const x = all().find(y => !y.enc && encLockOf(y) && !K.has(encLockOf(y).lock.salt)); return x ? encLockOf(x) : null; };
@@ -312,11 +313,13 @@ async function doBackup(how) {
   download(name, json, 'application/json'); S.set.lastBackup = Date.now(); save(); toast('Backup baixado ✅'); render();
 }
 function restoreFrom(d) {
-  const items = clean(d.items), n = Object.values(items).filter(x => x.type === 'note').length;
-  sheet(`<h3>Restaurar backup</h3><p class="sub" style="font-size:15px;line-height:1.5">O arquivo tem ${plural(n, 'documento', 'documentos')}. O que você quer fazer?</p><div class="acts">${act('merge', '🔀', 'Juntar com o que já tenho', 'Bom para passar de um aparelho para outro')}${act('swap', '♻️', 'Trocar tudo pelo backup', 'O que está aqui agora some', 'red')}</div>`, (sh, close) => {
+  const items = clean(d.items), n = Object.values(items).filter(x => x.type === 'note').length, np = Object.values(items).filter(x => x.type === 'photo').length;
+  sheet(`<h3>Restaurar backup</h3><p class="sub" style="font-size:15px;line-height:1.5">O arquivo tem ${plural(n, 'documento', 'documentos')}${np ? ' e ' + plural(np, 'foto', 'fotos') : ''}. O que você quer fazer?</p><div class="acts">${act('merge', '🔀', 'Juntar com o que já tenho', 'Bom para passar de um aparelho para outro')}${act('swap', '♻️', 'Trocar tudo pelo backup', 'O que está aqui agora some', 'red')}</div>`, (sh, close) => {
     sh.addEventListener('click', async e => { const b = e.target.closest('[data-a]'); if (!b) return; close(); await relockAll();
-      if (b.dataset.a === 'swap') S.items = items;
-      else { let add = 0, upd = 0; for (const [id, it] of Object.entries(items)) { const cur0 = S.items[id]; if (!cur0) { S.items[id] = it; add++; } else if ((it.updated || 0) > (cur0.updated || 0)) { S.items[id] = it; upd++; } } toast(`Juntei: ${add} novos, ${upd} atualizados`); }
+      const took = [];
+      if (b.dataset.a === 'swap') { S.items = items; took.push(...Object.keys(items)); }
+      else { let add = 0, upd = 0; for (const [id, it] of Object.entries(items)) { const cur0 = S.items[id]; if (!cur0) { S.items[id] = it; add++; took.push(id); } else if ((it.updated || 0) > (cur0.updated || 0)) { S.items[id] = it; upd++; took.push(id); } } toast(`Juntei: ${add} novos, ${upd} atualizados`); }
+      if (d.photos && idb.db) for (const id of took) { const r = d.photos[id]; if (okRec(r) && S.items[id] && S.items[id].type === 'photo') { await ph.put(id, r.s ? { s: r.s, iv: r.iv, d: r.d } : { d: r.d }); phCache.delete(id); } }
       for (const x of all()) if (x.enc) wipe(x); if (d.set) S.set = Object.assign(S.set, d.set, { lastBackup: S.set.lastBackup }); S.seeded = true; await persist(); applyTheme(); go('/'); render(); if (b.dataset.a === 'swap') toast('Backup restaurado ✅'); }); });
 }
 function bkBanner() {
@@ -327,20 +330,89 @@ function bkBanner() {
   return `<div class="bkban"><span>💾</span><div><b>${S.set.lastBackup ? `Faz ${days} dias sem backup` : 'Você ainda não fez backup'}</b><small>Guarde uma cópia no Google Drive para não perder nada.</small></div><button class="btn" data-a="drive">Salvar</button><button class="ib" data-a="bkno" aria-label="Depois">✕</button></div>`;
 }
 
+/* ---------- fotos ---------- */
+const phCache = new Map();
+const ph = {
+  tx(mode) { return idb.db.transaction('ph', mode).objectStore('ph'); },
+  get(id) { return new Promise((ok, no) => { const q = ph.tx('readonly').get(id); q.onsuccess = () => ok(q.result); q.onerror = () => no(q.error); }); },
+  put(id, v) { return new Promise((ok, no) => { const t = idb.db.transaction('ph', 'readwrite'); t.objectStore('ph').put(v, id); t.oncomplete = ok; t.onerror = () => no(t.error); }); },
+  del(id) { return new Promise(ok => { const t = idb.db.transaction('ph', 'readwrite'); t.objectStore('ph').delete(id); t.oncomplete = ok; t.onerror = ok; }); },
+  keys() { return new Promise(ok => { const q = ph.tx('readonly').getAllKeys(); q.onsuccess = () => ok(q.result || []); q.onerror = () => ok([]); }); }
+};
+const okRec = r => r && typeof r === 'object' && typeof r.d === 'string' && (r.s ? /^[0-9a-f]{32}$/.test(r.s) && typeof r.iv === 'string' : /^data:image\/(png|jpe?g|webp);base64,/.test(r.d));
+async function sealPhoto(it, src) { const L = encLockOf(it), key = L && K.get(L.lock.salt);
+  if (L && key) { const b = await sealBox(key, { src }, L.lock.salt); it.bs = L.lock.salt; return b; } it.bs = ''; return { d: src }; }
+async function putPhoto(it, src) { phCache.set(it.id, src); await ph.put(it.id, await sealPhoto(it, src)); }
+async function getPhoto(it) { if (phCache.has(it.id)) return phCache.get(it.id); const r = await ph.get(it.id).catch(() => null); if (!r) return it.thumb || '';
+  let src = r.d; if (r.s) { const key = K.get(r.s); if (!key) return it.thumb || ''; try { src = (await openBox(key, r)).src; } catch (e) { return it.thumb || ''; } } phCache.set(it.id, src); return src; }
+// deixa cada foto guardada com a proteção certa (com senha dentro de pasta trancada, sem senha fora)
+async function syncPhotos() { if (!idb.db) return;
+  for (const x of all()) { if (x.type !== 'photo') continue; const L = encLockOf(x), want = L ? L.lock.salt : ''; if ((x.bs || '') === want) continue;
+    if (want && !K.get(want)) continue; const r = await ph.get(x.id).catch(() => null); if (!r) { x.bs = want; continue; }
+    let src = r.d; if (r.s) { const k = K.get(r.s); if (!k) continue; try { src = (await openBox(k, r)).src; } catch (e) { continue; } }
+    await ph.put(x.id, await sealPhoto(x, src)); } }
+async function phGC() { if (!idb.db) return; for (const k of await ph.keys()) if (!S.items[k]) await ph.del(k); }
+const shrinkTo = (f, M, q) => new Promise((ok, no) => { const u = URL.createObjectURL(f), im = new Image(); im.onerror = () => { URL.revokeObjectURL(u); no(new Error('img')); };
+  im.onload = () => { const k = Math.min(1, M / Math.max(im.width, im.height)), c = document.createElement('canvas'); c.width = Math.max(1, Math.round(im.width * k)); c.height = Math.max(1, Math.round(im.height * k)); const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.drawImage(im, 0, 0, c.width, c.height); URL.revokeObjectURL(u); ok({ src: c.toDataURL('image/jpeg', q), w: im.width, h: im.height }); }; im.src = u; });
+function addPhotos(parent) {
+  const inp = document.createElement('input'); inp.type = 'file'; inp.accept = 'image/*'; inp.multiple = true; noRelock = Date.now() + 300000;
+  inp.onchange = async () => { noRelock = Date.now() + 5000; const fs = [...inp.files]; if (!fs.length) return; let n = 0;
+    for (const f of fs) { toast(`📷 Adicionando ${n + 1} de ${fs.length}…`);
+      try { const big = await shrinkTo(f, 2000, .85), th = await shrinkTo(f, 420, .72); const d = new Date(f.lastModified || Date.now());
+        const it = mk('photo', parent, { name: (f.name || '').replace(/\.[^.]+$/, '').replace(/^(IMG|PXL|Screenshot)[-_]?/i, '').slice(0, 80) || 'Foto ' + d.toLocaleDateString('pt-BR'), thumb: th.src, w: big.w, h: big.h, taken: +d });
+        await putPhoto(it, big.src); n++; } catch (e) {} }
+    save(); render(); toast(n ? `📷 ${plural(n, 'foto adicionada', 'fotos adicionadas')}` : 'Não consegui abrir essas fotos'); };
+  inp.click();
+}
+const pcard = it => `<div class="pcard" data-open="${it.id}" role="button" tabindex="0" aria-label="${esc(nm(it))}"><img src="${it.thumb || ''}" alt="" loading="lazy" draggable="false">${it.top ? '<span class="ppin">📌</span>' : ''}${it.fav ? '<span class="pfav">★</span>' : ''}</div>`;
+const pgrid = list => `<div class="pgrid">${list.map(pcard).join('')}</div>`;
+let phvClose = null;
+function viewer(it) {
+  if (phvClose) phvClose(true);
+  const list = sorted(kids(it.parent || null).filter(x => x.type === 'photo')); let i = Math.max(0, list.findIndex(x => x.id === it.id));
+  const ov = document.createElement('div'); ov.className = 'phv';
+  ov.innerHTML = `<div class="phv-top"><button class="ib" data-v="x" aria-label="Fechar">${IC.back}</button><div class="phv-t"><b></b><small></small></div><button class="ib" data-v="share" aria-label="Compartilhar"><svg viewBox="0 0 24 24" width="22" height="22"><path d="M12 15V4M7.5 8.5L12 4l4.5 4.5M5 13v5a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button><button class="ib" data-v="more" aria-label="Opções">${IC.more}</button></div>
+    <div class="phv-stage"><img alt="" draggable="false"></div><button class="phv-nav l" data-v="prev" aria-label="Anterior">‹</button><button class="phv-nav r" data-v="next" aria-label="Próxima">›</button>`;
+  document.body.appendChild(ov); history.pushState({ phv: 1 }, '', location.href);
+  const img = ov.querySelector('img'), stage = ov.querySelector('.phv-stage');
+  const show = async () => { const x = list[i]; ov.querySelector('.phv-t b').textContent = nm(x); ov.querySelector('.phv-t small').textContent = `${i + 1} de ${list.length}`;
+    ov.querySelector('.l').hidden = i === 0; ov.querySelector('.r').hidden = i === list.length - 1; stage.classList.remove('zoom'); img.src = x.thumb || ''; const s = await getPhoto(x); if (list[i] === x) img.src = s; };
+  const step = d => { const j = i + d; if (j < 0 || j >= list.length) return; i = j; show(); };
+  const close = silent => { if (!ov.isConnected) return; ov.remove(); phvClose = null; removeEventListener('popstate', pop); removeEventListener('keydown', key); if (!silent && history.state && history.state.phv) history.back(); };
+  const pop = () => close(true), key = e => { if (e.key === 'Escape') close(); if (e.key === 'ArrowLeft') step(-1); if (e.key === 'ArrowRight') step(1); };
+  addEventListener('popstate', pop); addEventListener('keydown', key); phvClose = close;
+  ov.addEventListener('click', async e => { const b = e.target.closest('[data-v]'); if (!b) return; const v = b.dataset.v, x = list[i];
+    if (v === 'x') close(); if (v === 'prev') step(-1); if (v === 'next') step(1); if (v === 'more') itemMenu(x.id); if (v === 'share') sharePhoto(x); });
+  let sx = 0, sy = 0, t0 = 0, lastTap = 0;
+  stage.addEventListener('pointerdown', e => { sx = e.clientX; sy = e.clientY; t0 = Date.now(); });
+  stage.addEventListener('pointerup', e => { const dx = e.clientX - sx, dy = e.clientY - sy; if (stage.classList.contains('zoom')) { if (Date.now() - lastTap < 300) stage.classList.remove('zoom'); lastTap = Date.now(); return; }
+    if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy)) { step(dx < 0 ? 1 : -1); return; } if (dy > 110 && Math.abs(dy) > Math.abs(dx)) { close(); return; }
+    if (Math.abs(dx) < 10 && Math.abs(dy) < 10) { if (Date.now() - lastTap < 300) { stage.classList.add('zoom'); const r = img.getBoundingClientRect(); requestAnimationFrame(() => { stage.scrollLeft = (e.clientX - r.left) * 2 - innerWidth / 2; stage.scrollTop = (e.clientY - r.top) * 2 - innerHeight / 2; }); } else ov.classList.toggle('bare'); lastTap = Date.now(); } });
+  show();
+}
+async function sharePhoto(x) {
+  const src = await getPhoto(x); try { const blob = await (await fetch(src)).blob(), file = new File([blob], nm(x).replace(/[\\/:*?"<>|]/g, '-') + '.jpg', { type: blob.type || 'image/jpeg' });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) { noRelock = Date.now() + 180000; await navigator.share({ files: [file], title: nm(x) }); return; } } catch (e) { if (e && e.name === 'AbortError') return; }
+  downloadPhoto(x);
+}
+async function downloadPhoto(x) { const a = document.createElement('a'); a.href = await getPhoto(x); a.download = nm(x).replace(/[\\/:*?"<>|]/g, '-') + '.jpg'; document.body.appendChild(a); a.click(); a.remove(); toast('Foto baixada ⬇️'); }
+
 /* ---------- telas ---------- */
 function viewHome() {
   bar(`<div class="brand"><i>${IC.logo}</i><span class="bn">Pastas Online<small>Criado por Daniel Loquetti</small></span></div><span class="sp"></span><button class="ib bar-menu" data-go="/buscar" aria-label="Buscar">${IC.search}</button><button class="ib" data-a="settings" aria-label="Ajustes">${IC.gear}</button>`);
   const h = new Date().getHours(), hi = h < 5 ? 'Boa noite' : h < 12 ? 'Bom dia' : h < 18 ? 'Boa tarde' : 'Boa noite';
   const notes = all().filter(x => x.type === 'note' && alive(x) && !hidden(x)), folders = all().filter(x => x.type === 'folder' && alive(x) && !hidden(x));
   const favs = sorted(all().filter(x => x.fav && alive(x) && !hidden(x)));
-  const rk = sorted(kids(null)), rf = rk.filter(x => x.type === 'folder'), rd = rk.filter(x => x.type === 'note');
-  let o = `<div class="hero"><h1>${hi}! 👋</h1><p>${plural(folders.length, 'pasta', 'pastas')} · ${plural(notes.length, 'documento', 'documentos')}</p></div>
+  const rk = sorted(kids(null)), rf = rk.filter(x => x.type === 'folder'), rd = rk.filter(x => x.type === 'note'), rp = rk.filter(x => x.type === 'photo');
+  const nph = all().filter(x => x.type === 'photo' && alive(x) && !hidden(x)).length;
+  let o = `<div class="hero"><h1>${hi}! 👋</h1><p>${plural(folders.length, 'pasta', 'pastas')} · ${plural(notes.length, 'documento', 'documentos')}${nph ? ' · ' + plural(nph, 'foto', 'fotos') : ''}</p></div>
     <div class="search" data-go="/buscar">${IC.search}<input placeholder="Buscar nas suas pastas e textos" readonly tabindex="-1"></div>` + bkBanner();
-  if (favs.length) o += `<section class="sec"><div class="sh"><h2>⭐ Favoritos</h2></div>${favs.some(x => x.type === 'folder') ? `<div class="fgrid">${favs.filter(x => x.type === 'folder').map(fcard).join('')}</div>` : ''}${favs.some(x => x.type === 'note') ? `<div class="dlist" style="margin-top:12px">${favs.filter(x => x.type === 'note').map(x => dcard(x, { path: true })).join('')}</div>` : ''}</section>`;
+  if (favs.length) o += `<section class="sec"><div class="sh"><h2>⭐ Favoritos</h2></div>${favs.some(x => x.type === 'folder') ? `<div class="fgrid">${favs.filter(x => x.type === 'folder').map(fcard).join('')}</div>` : ''}${favs.some(x => x.type === 'note') ? `<div class="dlist" style="margin-top:12px">${favs.filter(x => x.type === 'note').map(x => dcard(x, { path: true })).join('')}</div>` : ''}${favs.some(x => x.type === 'photo') ? `<div style="margin-top:12px">${pgrid(favs.filter(x => x.type === 'photo'))}</div>` : ''}</section>`;
   const rems = visibleNotes().filter(x => x.rem).sort((a, b) => a.rem - b.rem);
   if (rems.length) o += `<section class="sec"><div class="sh"><h2>⏰ Lembretes</h2></div><div class="dlist">${rems.map(x => dcard(x, { path: true })).join('')}</div></section>`;
   o += `<section class="sec"><div class="sh"><h2>Minhas pastas</h2><button data-a="newfolder">+ Nova pasta</button></div>${rf.length ? `<div class="fgrid">${rf.map(fcard).join('')}</div>` : emptyBox('🗂️', 'Nenhuma pasta ainda', 'Crie uma pasta para cada assunto: escola, programação, ideias…', '<button class="btn" data-a="newfolder">Criar pasta</button>')}</section>`;
   if (rd.length) o += `<section class="sec"><div class="sh"><h2>Documentos soltos</h2></div><div class="dlist">${rd.map(x => dcard(x)).join('')}</div></section>`;
+  if (rp.length) o += `<section class="sec"><div class="sh"><h2>Fotos soltas<span class="cnt">${rp.length}</span></h2><button data-a="addphoto">+ Adicionar</button></div>${pgrid(rp)}</section>`;
   o += `<p class="foot">Criado por Daniel Loquetti · Tudo salvo neste aparelho</p>`;
   $('#main').innerHTML = o;
 }
@@ -348,11 +420,12 @@ function viewHome() {
 function viewFolder(f) {
   const p = path(f.id);
   bar(`<button class="ib" data-go="${upOf(f)}" aria-label="Voltar">${IC.back}</button><span class="bt"></span>${path(f.id).concat(f).some(needsLock) ? '<button class="ib lockbtn" data-a="lockall" aria-label="Trancar agora" title="Trancar agora">🔒</button>' : ''}<button class="ib ${f.fav ? 'on' : ''}" data-a="fav" data-id="${f.id}" aria-label="Favorito">${IC.star(f.fav)}</button><button class="ib" data-more="${f.id}" aria-label="Opções">${IC.more}</button>`);
-  const k = sorted(kids(f.id)), fs = k.filter(x => x.type === 'folder'), ds = k.filter(x => x.type === 'note');
-  let o = crumbs(p) + (coverBg(f) ? `<div class="cover" style="--c:${f.color};background:${coverBg(f)}"></div>` : '') + `<div class="fh${coverBg(f) ? ' oncov' : ''}">${fold(f, 58)}<div><h1>${esc(nm(f))}</h1><p>${ctxt({ f: fs.length, d: ds.length })}</p></div></div>`;
-  if (!k.length) o += emptyBox(f.icon || '📂', 'Pasta vazia', 'Crie aqui dentro outras pastas ou documentos.', '<button class="btn" data-a="newnote">📄 Novo documento</button><button class="btn soft" data-a="newfolder">📁 Nova pasta</button>');
+  const k = sorted(kids(f.id)), fs = k.filter(x => x.type === 'folder'), ds = k.filter(x => x.type === 'note'), ps = k.filter(x => x.type === 'photo');
+  let o = crumbs(p) + (coverBg(f) ? `<div class="cover" style="--c:${f.color};background:${coverBg(f)}"></div>` : '') + `<div class="fh${coverBg(f) ? ' oncov' : ''}">${fold(f, 58)}<div><h1>${esc(nm(f))}</h1><p>${ctxt({ f: fs.length, d: ds.length, p: ps.length })}</p></div></div>`;
+  if (!k.length) o += emptyBox(f.icon || '📂', 'Pasta vazia', 'Crie aqui dentro outras pastas, documentos ou fotos.', '<button class="btn" data-a="newnote">📄 Novo documento</button><button class="btn soft" data-a="newfolder">📁 Nova pasta</button><button class="btn soft" data-a="addphoto">📷 Fotos</button>');
   if (fs.length) o += `<section class="sec"><div class="sh"><h2>Pastas<span class="cnt">${fs.length}</span></h2><button data-a="newfolder">+ Nova</button></div><div class="fgrid">${fs.map(fcard).join('')}</div></section>`;
   if (ds.length) o += `<section class="sec"><div class="sh"><h2>Documentos<span class="cnt">${ds.length}</span></h2><button data-a="newnote">+ Novo</button></div><div class="dlist">${ds.map(x => dcard(x)).join('')}</div></section>`;
+  if (ps.length) o += `<section class="sec"><div class="sh"><h2>Fotos<span class="cnt">${ps.length}</span></h2><button data-a="addphoto">+ Adicionar</button></div>${pgrid(ps)}</section>`;
   $('#main').innerHTML = o;
   const io = new IntersectionObserver(([e]) => { const t = $('#bar .bt'); if (t) t.textContent = e.isIntersecting ? '' : nm(f); }); io.observe($('.fh h1'));
 }
@@ -361,7 +434,7 @@ let q = '', qf = 'tudo';
 function viewSearch() {
   bar(`<button class="ib" data-go="/" aria-label="Voltar">${IC.back}</button><span class="bt">Buscar</span>`);
   $('#main').innerHTML = `<div class="search" style="margin-top:8px">${IC.search}<input id="qin" placeholder="Digite para buscar…" value="${esc(q)}" autocomplete="off" enterkeyhint="search"></div>
-    <div class="chipbar">${[['tudo', 'Tudo'], ['folder', 'Pastas'], ['note', 'Documentos']].map(([k, l]) => `<button class="chip" data-qf="${k}" aria-pressed="${qf === k}">${l}</button>`).join('')}</div><div id="qres"></div>`;
+    <div class="chipbar">${[['tudo', 'Tudo'], ['folder', 'Pastas'], ['note', 'Documentos'], ['photo', 'Fotos']].map(([k, l]) => `<button class="chip" data-qf="${k}" aria-pressed="${qf === k}">${l}</button>`).join('')}</div><div id="qres"></div>`;
   const inp = $('#qin'); inp.oninput = () => { q = inp.value; results(); }; setTimeout(() => inp.focus(), 60); results();
 }
 function results() {
@@ -371,10 +444,11 @@ function results() {
   const hl = s => { const n = norm(s), i = n.indexOf(nt); return i < 0 ? esc(s) : esc(s.slice(0, i)) + '<mark>' + esc(s.slice(i, i + t.length)) + '</mark>' + esc(s.slice(i + t.length)); };
   const hits = all().filter(x => alive(x) && !hidden(x) && (qf === 'tudo' || x.type === qf) && (norm(nm(x)).includes(nt) || (x.type === 'note' && norm(x.text || '').includes(nt))));
   hits.sort((a, b) => (norm(nm(b)).includes(nt) - norm(nm(a)).includes(nt)) || b.updated - a.updated);
-  const fs = hits.filter(x => x.type === 'folder'), ds = hits.filter(x => x.type === 'note');
+  const fs = hits.filter(x => x.type === 'folder'), ds = hits.filter(x => x.type === 'note'), hp = hits.filter(x => x.type === 'photo');
   let o = ''; if (!hits.length) o = emptyBox('🤔', 'Nada encontrado', `Não achei “${esc(q)}”. Tente outra palavra.`);
   if (fs.length) o += `<section class="sec"><div class="sh"><h2>Pastas<span class="cnt">${fs.length}</span></h2></div><div class="fgrid">${fs.map(fcard).join('')}</div></section>`;
   if (ds.length) o += `<section class="sec"><div class="sh"><h2>Documentos<span class="cnt">${ds.length}</span></h2></div><div class="dlist">${ds.map(x => { const tx = x.text || '', i = norm(tx).indexOf(nt); const sn = i >= 0 ? hl((i > 40 ? '…' : '') + tx.slice(Math.max(0, i - 40), i + 120)) : esc(tx.slice(0, 140)); return dcard(x, { path: true, title: hl(nm(x)), snip: sn }); }).join('')}</div></section>`;
+  if (hp.length) o += `<section class="sec"><div class="sh"><h2>Fotos<span class="cnt">${hp.length}</span></h2></div>${pgrid(hp)}</section>`;
   box.innerHTML = o;
 }
 
@@ -383,7 +457,7 @@ function viewTrash() {
   const tr = all().filter(x => x.trashed && !hidden(x)).sort((a, b) => b.trashed - a.trashed);
   let o = `<div class="hero"><h1>Lixeira</h1><p>Itens apagados ficam aqui até você esvaziar.</p></div>`;
   if (!tr.length) o += emptyBox('🧺', 'A lixeira está vazia', 'Quando você apagar uma pasta ou documento, ele aparece aqui.');
-  else o += `<div class="brow" style="margin:6px 0 4px"><button class="btn red" data-a="emptytrash">${IC.trash} Esvaziar lixeira</button></div><section class="sec"><div class="dlist">${tr.map(x => `<div class="dcard">${x.type === 'folder' ? fold(x, 40) : '<span class="dic"><i></i></span>'}<span class="dt"><b>${esc(nm(x))}</b><small>apagado ${ago(x.trashed)}${x.type === 'folder' ? ' · ' + plural(desc(x.id).length, 'item dentro', 'itens dentro') : ''}</small></span><button class="btn soft" style="height:38px;padding:0 12px;font-size:13.5px" data-a="restore" data-id="${x.id}">Restaurar</button><button class="ib" data-a="kill" data-id="${x.id}" aria-label="Apagar de vez" style="color:#e5484d">${IC.trash}</button></div>`).join('')}</div></section>`;
+  else o += `<div class="brow" style="margin:6px 0 4px"><button class="btn red" data-a="emptytrash">${IC.trash} Esvaziar lixeira</button></div><section class="sec"><div class="dlist">${tr.map(x => `<div class="dcard">${x.type === 'folder' ? fold(x, 40) : x.type === 'photo' ? `<img class="tth" src="${x.thumb || ''}" alt="">` : '<span class="dic"><i></i></span>'}<span class="dt"><b>${esc(nm(x))}</b><small>apagado ${ago(x.trashed)}${x.type === 'folder' ? ' · ' + plural(desc(x.id).length, 'item dentro', 'itens dentro') : ''}</small></span><button class="btn soft" style="height:38px;padding:0 12px;font-size:13.5px" data-a="restore" data-id="${x.id}">Restaurar</button><button class="ib" data-a="kill" data-id="${x.id}" aria-label="Apagar de vez" style="color:#e5484d">${IC.trash}</button></div>`).join('')}</div></section>`;
   $('#main').innerHTML = o;
 }
 
@@ -749,17 +823,18 @@ function folderDialog(f, parent) {
     sh.querySelector('.ok').onclick = ok; inp.addEventListener('keydown', e => { if (e.key === 'Enter') ok(); }); });
 }
 function renameNote(n) {
-  sheet(`<h3>Renomear documento</h3><p class="sub">&nbsp;</p><input class="fld" maxlength="200" placeholder="Sem título" value="${esc(n.name)}"><div class="brow"><button class="btn ghost" data-close>Cancelar</button><button class="btn ok">Salvar</button></div>`, (sh, close) => {
+  sheet(`<h3>${n.type === 'photo' ? 'Renomear foto' : 'Renomear documento'}</h3><p class="sub">&nbsp;</p><input class="fld" maxlength="200" placeholder="Sem título" value="${esc(n.name)}"><div class="brow"><button class="btn ghost" data-close>Cancelar</button><button class="btn ok">Salvar</button></div>`, (sh, close) => {
     const inp = sh.querySelector('.fld'); setTimeout(() => { inp.focus(); inp.select(); }, 120); const ok = () => { n.name = inp.value.trim(); touch(n); save(); close(); render(); }; sh.querySelector('.ok').onclick = ok; inp.addEventListener('keydown', e => { if (e.key === 'Enter') ok(); }); });
 }
 function moveDialog(it) {
   const bad = new Set(it.type === 'folder' ? [it.id, ...desc(it.id).map(x => x.id)] : []);
   const tree = (pid, dep) => sorted(kids(pid).filter(x => x.type === 'folder')).map(f => `<button data-to="${f.id}" style="padding-left:${10 + dep * 22}px" ${bad.has(f.id) ? 'disabled' : ''} aria-pressed="${(it.parent || '') === f.id}">${fold(f, 28)}<span>${esc(nm(f))}</span></button>${lockOf(f.id) ? '' : tree(f.id, dep + 1)}`).join('');
   sheet(`<h3>Mover “${esc(nm(it))}”</h3><p class="sub">Escolha a pasta de destino</p><div class="tree"><button data-to="" aria-pressed="${!it.parent}"><span class="fold" style="width:28px;height:28px;display:grid;place-items:center;color:var(--ink2)">${IC.home}</span><span>Início</span></button>${tree(null, 1)}</div><div class="brow"><button class="btn ghost" data-close>Cancelar</button></div>`, (sh, close) => {
-    sh.addEventListener('click', e => { const b = e.target.closest('[data-to]'); if (!b || b.disabled) return; const to = b.dataset.to || null; if ((it.parent || null) === to) { close(); return; } it.parent = to; touch(it); save(); close(); toast(`Movido para ${to ? nm(I(to)) : 'Início'}`); render(); }); });
+    sh.addEventListener('click', e => { const b = e.target.closest('[data-to]'); if (!b || b.disabled) return; const to = b.dataset.to || null; if ((it.parent || null) === to) { close(); return; } close(); const mv = () => { it.parent = to; touch(it); save(); toast(`📦 Movido para ${to ? nm(I(to)) : 'Início'}`); render(); }; to ? withUnlock(to, mv) : mv(); }); });
 }
 function itemMenu(id) {
-  const it = I(id); if (!it) return; const F = it.type === 'folder', c = F ? counts(id) : null;
+  const it = I(id); if (!it) return; const F = it.type === 'folder', P = it.type === 'photo', c = F ? counts(id) : null;
+  if (P) return photoMenu(it);
   sheet(`<div style="display:flex;gap:14px;align-items:center;margin:2px 4px 6px">${F ? fold(it, 48) : '<span class="dic"><i></i></span>'}<div style="min-width:0"><h3 style="margin:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(nm(it))}</h3><p class="sub" style="margin:2px 0 0">${F ? ctxt(c) : 'Editado ' + ago(it.updated) + ' · ' + plural(words(it.text || ''), 'palavra', 'palavras')}</p></div></div>
     <div class="acts">${act('open', F ? '📂' : '📄', 'Abrir')}${act('edit', '✏️', F ? 'Nome, cor e ícone' : 'Renomear')}${act('fav', '⭐', it.fav ? 'Tirar dos favoritos' : 'Favoritar')}${act('top', '📌', it.top ? 'Desafixar do topo' : 'Fixar no topo', 'Fica sempre em primeiro')}${F ? '' : act('rem', '⏰', it.rem ? 'Mudar lembrete' : 'Criar lembrete', it.rem ? fmtWhen(it.rem) : 'Te aviso no dia e hora')}${act('move', '📦', 'Mover para…', path(id).map(nm).join(' / ') || 'Início')}${act('dup', '📑', 'Fazer uma cópia')}
     ${F ? '' : act('txt', '⬇️', 'Baixar como texto', 'Arquivo .txt') + (navigator.share ? act('share', '📤', 'Compartilhar') : '')}${act('del', '🗑️', 'Apagar', 'Vai para a lixeira', 'red')}</div>`, (sh, close) => {
@@ -775,8 +850,22 @@ function itemMenu(id) {
       else if (a === 'share') navigator.share({ title: nm(it), text: `${nm(it)}\n\n${htmlToPlain(it.html)}` }).catch(() => {});
       else if (a === 'del') withUnlock(id, () => del(it)); }); });
 }
+function photoMenu(it) {
+  const id = it.id;
+  sheet(`<div style="display:flex;gap:14px;align-items:center;margin:2px 4px 6px"><img class="tth big" src="${it.thumb || ''}" alt=""><div style="min-width:0"><h3 style="margin:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(nm(it))}</h3><p class="sub" style="margin:2px 0 0">Foto${it.w ? ` · ${it.w}×${it.h}` : ''} · ${new Date(it.taken || it.created).toLocaleDateString('pt-BR')}</p></div></div>
+    <div class="acts">${phvClose ? '' : act('open', '🖼️', 'Ver foto')}${act('edit', '✏️', 'Renomear')}${act('fav', '⭐', it.fav ? 'Tirar dos favoritos' : 'Favoritar')}${act('top', '📌', it.top ? 'Desafixar do topo' : 'Fixar no topo')}${act('move', '📦', 'Mover para…', path(id).map(nm).join(' / ') || 'Início')}${act('down', '⬇️', 'Baixar foto')}${act('share', '📤', 'Compartilhar')}${act('del', '🗑️', 'Apagar', 'Vai para a lixeira', 'red')}</div>`, (sh, close) => {
+    sh.addEventListener('click', e => { const b = e.target.closest('[data-a]'); if (!b) return; const a = b.dataset.a; close();
+      if (a === 'open') withUnlock(id, () => viewer(it));
+      else if (a === 'edit') withUnlock(id, () => renameNote(it));
+      else if (a === 'fav') { it.fav = !it.fav; save(); toast(it.fav ? 'Adicionado aos favoritos ⭐' : 'Removido dos favoritos'); if (!phvClose) render(); }
+      else if (a === 'top') { it.top = !it.top; save(); toast(it.top ? '📌 Fixado no topo' : 'Desafixado'); if (!phvClose) render(); }
+      else if (a === 'move') withUnlock(id, () => { if (phvClose) phvClose(); moveDialog(it); });
+      else if (a === 'down') downloadPhoto(it);
+      else if (a === 'share') sharePhoto(it);
+      else if (a === 'del') withUnlock(id, () => { if (phvClose) phvClose(); del(it); }); }); });
+}
 const toggleFav = it => { it.fav = !it.fav; save(); toast(it.fav ? 'Adicionado aos favoritos ⭐' : 'Removido dos favoritos'); render(); };
-const dup = (it, parent) => { const cp = Object.assign({}, it, { id: uid(), parent, created: Date.now(), updated: Date.now(), fav: false, name: it.parent === parent ? nm(it) + ' (cópia)' : it.name }); delete cp._commit; S.items[cp.id] = cp; if (it.type === 'folder') kids(it.id).forEach(k => dup(k, cp.id)); save(); return cp; };
+const dup = (it, parent) => { const cp = Object.assign({}, it, { id: uid(), parent, created: Date.now(), updated: Date.now(), fav: false, name: it.parent === parent ? nm(it) + ' (cópia)' : it.name }); delete cp._commit; S.items[cp.id] = cp; if (it.type === 'photo' && idb.db) ph.get(it.id).then(r => r && ph.put(cp.id, r)).catch(() => {}); if (it.type === 'folder') kids(it.id).forEach(k => dup(k, cp.id)); save(); return cp; };
 function del(it) {
   if (cur && cur.id === it.id) { cur._commit && cur._commit(); delete cur._commit; cur = null; }
   const back = upOf(it); it.trashed = Date.now(); save(); toast(`“${nm(it)}” foi para a lixeira`, () => { delete it.trashed; save(); render(); });
@@ -786,8 +875,8 @@ const htmlToPlain = html => { const d = document.createElement('div'); d.innerHT
 const download = (name, data, type) => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([data], { type })); a.download = name.replace(/[\\/:*?"<>|]/g, '-'); document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500); };
 function createMenu() {
   const p = ctxFolder(), where = p ? `em “${esc(nm(I(p)))}”` : 'no início';
-  sheet(`<h3>Criar</h3><p class="sub">${where}</p><div class="big2"><button data-a="nf">${fold({ color: S.set.acc }, 40)}Nova pasta<small>Para organizar um assunto</small></button><button data-a="nn"><span class="dic" style="width:34px;height:42px"><i></i></span>Novo documento<small>Para escrever o que quiser</small></button><button data-a="tp" class="wide"><span style="font-size:26px">📋</span>Usar um modelo<small>Resumo, diário, roteiro, receita…</small></button></div>`, (sh, close) => {
-    sh.addEventListener('click', e => { const b = e.target.closest('[data-a]'); if (!b) return; close(); b.dataset.a === 'nf' ? folderDialog(null, p) : b.dataset.a === 'tp' ? templateMenu(p) : newNote(p); }); });
+  sheet(`<h3>Criar</h3><p class="sub">${where}</p><div class="big2"><button data-a="nf">${fold({ color: S.set.acc }, 40)}Nova pasta<small>Para organizar um assunto</small></button><button data-a="nn"><span class="dic" style="width:34px;height:42px"><i></i></span>Novo documento<small>Para escrever o que quiser</small></button><button data-a="ph"><span style="font-size:30px;line-height:1">📷</span>Fotos<small>Da galeria ou da câmera</small></button><button data-a="tp"><span style="font-size:30px;line-height:1">📋</span>Usar um modelo<small>Resumo, diário, roteiro…</small></button></div>`, (sh, close) => {
+    sh.addEventListener('click', e => { const b = e.target.closest('[data-a]'); if (!b) return; close(); b.dataset.a === 'nf' ? folderDialog(null, p) : b.dataset.a === 'tp' ? templateMenu(p) : b.dataset.a === 'ph' ? addPhotos(p) : newNote(p); }); });
 }
 const newNote = p => { const n = mk('note', p); go('/n/' + n.id); };
 
@@ -832,8 +921,8 @@ function sanitize(html) {
       if (n === 'href' && c.tagName === 'A' && /^(https?:|mailto:)/i.test(v)) return; c.removeAttribute(a.name); }); walk(c); }); };
   walk(d); return d.innerHTML;
 }
-function clean(items) { const out = {}; for (const [k, v] of Object.entries(items)) { if (!v || typeof v !== 'object' || !/^(folder|note)$/.test(v.type)) continue; const it = { id: String(v.id || k), type: v.type, name: String(v.name || '').slice(0, 200), parent: v.parent ? String(v.parent) : null, created: +v.created || Date.now(), updated: +v.updated || Date.now(), fav: !!v.fav }; if (v.top) it.top = true; if (+v.rem > 0) it.rem = +v.rem; if (v.cz) it.cz = 1; const okEnc = e => e && typeof e === 'object' && /^[0-9a-f]{32}$/.test(e.s) && /^[A-Za-z0-9+/=]{8,40}$/.test(e.iv) && /^[A-Za-z0-9+/=]+$/.test(e.d); if (okEnc(v.enc)) it.enc = { s: v.enc.s, iv: v.enc.iv, d: v.enc.d };
-    if (v.trashed) it.trashed = +v.trashed || Date.now(); if (v.type === 'folder') { it.color = /^#[0-9a-f]{3,8}$/i.test(v.color) ? v.color : COLORS[0]; it.icon = EMOJIS.includes(v.icon) ? v.icon : ''; if (+v.cover > 0 && +v.cover < COVERS.length) it.cover = +v.cover; if (v.lock && /^[0-9a-f]{32}$/.test(v.lock.salt) && /^[0-9a-f]{64}$/.test(v.lock.hash)) it.lock = { salt: v.lock.salt, hash: v.lock.hash }; } else { it.html = it.enc ? '' : sanitize(v.html); it.text = toText(it.html); } if (it.enc) it.name = ''; out[it.id] = it; }
+function clean(items) { const out = {}; for (const [k, v] of Object.entries(items)) { if (!v || typeof v !== 'object' || !/^(folder|note|photo)$/.test(v.type)) continue; const it = { id: String(v.id || k), type: v.type, name: String(v.name || '').slice(0, 200), parent: v.parent ? String(v.parent) : null, created: +v.created || Date.now(), updated: +v.updated || Date.now(), fav: !!v.fav }; if (v.top) it.top = true; if (+v.rem > 0) it.rem = +v.rem; if (v.cz) it.cz = 1; const okEnc = e => e && typeof e === 'object' && /^[0-9a-f]{32}$/.test(e.s) && /^[A-Za-z0-9+/=]{8,40}$/.test(e.iv) && /^[A-Za-z0-9+/=]+$/.test(e.d); if (okEnc(v.enc)) it.enc = { s: v.enc.s, iv: v.enc.iv, d: v.enc.d };
+    if (v.trashed) it.trashed = +v.trashed || Date.now(); if (v.type === 'folder') { it.color = /^#[0-9a-f]{3,8}$/i.test(v.color) ? v.color : COLORS[0]; it.icon = EMOJIS.includes(v.icon) ? v.icon : ''; if (+v.cover > 0 && +v.cover < COVERS.length) it.cover = +v.cover; if (v.lock && /^[0-9a-f]{32}$/.test(v.lock.salt) && /^[0-9a-f]{64}$/.test(v.lock.hash)) it.lock = { salt: v.lock.salt, hash: v.lock.hash }; } else if (v.type === 'photo') { it.thumb = !it.enc && /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(v.thumb || '') ? v.thumb : ''; it.w = +v.w || 0; it.h = +v.h || 0; if (+v.taken) it.taken = +v.taken; it.bs = /^[0-9a-f]{32}$/.test(v.bs || '') ? v.bs : ''; } else { it.html = it.enc ? '' : sanitize(v.html); it.text = toText(it.html); } if (it.enc) it.name = ''; out[it.id] = it; }
   for (const it of Object.values(out)) if (it.parent && !out[it.parent]) it.parent = null; return out; }
 
 /* ---------- cliques ---------- */
@@ -843,12 +932,12 @@ document.addEventListener('click', e => {
   const qfb = e.target.closest('[data-qf]'); if (qfb) { qf = qfb.dataset.qf; document.querySelectorAll('[data-qf]').forEach(x => x.setAttribute('aria-pressed', x === qfb)); results(); return; }
   if (e.target.closest('.ov')) return;
   const g = e.target.closest('[data-go]'); if (g) { go(g.dataset.go); return; }
-  const o = e.target.closest('[data-open]'); if (o) { const it = I(o.dataset.open); if (it) go((it.type === 'folder' ? '/f/' : '/n/') + it.id); return; }
+  const o = e.target.closest('[data-open]'); if (o) { const it = I(o.dataset.open); if (it) it.type === 'photo' ? viewer(it) : go((it.type === 'folder' ? '/f/' : '/n/') + it.id); return; }
   const a = e.target.closest('[data-a]'); if (!a) return; const id = a.dataset.id;
-  ({ drive: () => doBackup('drive'), bkno: () => { S.set.bkSnooze = Date.now(); save(); render(); }, lockall: () => { const r = R(); const it = I(r.b); relockAll().then(() => { const L = it && lockOf(it.id); go(L ? upOf(L) : '/'); render(); toast('Pastas trancadas 🔒'); }); }, settings, newfolder: () => folderDialog(null, ctxFolder()), newnote: () => newNote(ctxFolder()), fav: () => toggleFav(I(id)),
+  ({ addphoto: () => addPhotos(ctxFolder()), drive: () => doBackup('drive'), bkno: () => { S.set.bkSnooze = Date.now(); save(); render(); }, lockall: () => { const r = R(); const it = I(r.b); relockAll().then(() => { const L = it && lockOf(it.id); go(L ? upOf(L) : '/'); render(); toast('Pastas trancadas 🔒'); }); }, settings, newfolder: () => folderDialog(null, ctxFolder()), newnote: () => newNote(ctxFolder()), fav: () => toggleFav(I(id)),
     restore: () => { const it = I(id); delete it.trashed; if (it.parent && (!I(it.parent) || !alive(I(it.parent)))) it.parent = null; touch(it); save(); toast('Restaurado'); render(); },
-    kill: () => { const it = I(id); confirmBox('Apagar de vez?', `“${esc(nm(it))}”${it.type === 'folder' ? ' e tudo dentro dela' : ''} será apagado para sempre.`, 'Apagar', () => { desc(id).forEach(x => delete S.items[x.id]); delete S.items[id]; save(); render(); }, true); },
-    emptytrash: () => confirmBox('Esvaziar a lixeira?', 'Tudo que está na lixeira será apagado para sempre.', 'Esvaziar', () => { all().filter(x => x.trashed).forEach(x => { desc(x.id).forEach(y => delete S.items[y.id]); delete S.items[x.id]; }); save(); render(); toast('Lixeira esvaziada'); }, true) })[a.dataset.a]?.();
+    kill: () => { const it = I(id); confirmBox('Apagar de vez?', `“${esc(nm(it))}”${it.type === 'folder' ? ' e tudo dentro dela' : ''} será apagado para sempre.`, 'Apagar', () => { desc(id).forEach(x => delete S.items[x.id]); delete S.items[id]; save(); render(); phGC(); }, true); },
+    emptytrash: () => confirmBox('Esvaziar a lixeira?', 'Tudo que está na lixeira será apagado para sempre.', 'Esvaziar', () => { all().filter(x => x.trashed).forEach(x => { desc(x.id).forEach(y => delete S.items[y.id]); delete S.items[x.id]; }); save(); render(); phGC(); toast('Lixeira esvaziada'); }, true) })[a.dataset.a]?.();
 });
 document.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.matches && e.target.matches('[data-open]')) e.target.click(); });
 // segurar o dedo num cartão: solta parado = opções; arrasta = mover para outra pasta
@@ -865,6 +954,6 @@ $('#fab').addEventListener('click', createMenu);
 
 /* ---------- início ---------- */
 try { document.execCommand('defaultParagraphSeparator', false, 'p'); } catch (e) {}
-load().then(() => { applyTheme(); render(); setTimeout(remCheck, 600); });
+load().then(() => { applyTheme(); render(); setTimeout(remCheck, 600); setTimeout(() => phGC().catch(() => {}), 4000); });
 if ('serviceWorker' in navigator) addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
 })();
