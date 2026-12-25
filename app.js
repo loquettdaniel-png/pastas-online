@@ -514,8 +514,16 @@ function hlHtml(src) {
     if (mm[1] === '<' && (tag === 'script' || tag === 'style')) { const end = src.toLowerCase().indexOf('</' + tag, i); const body = src.slice(i, end < 0 ? src.length : end); o += tag === 'script' ? hlJs(body) : hlCss(body); i += body.length; re.lastIndex = i; } }
   return o + esc(src.slice(i)); }
 const HL = { py: hlPy, js: hlJs, css: hlCss, html: hlHtml };
+let pageHint = '';
+const hintOf = n => { const t = [...path(n.id), n].map(x => x.name || '').join(' ').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  return /java\s*script|\bjs\b|node/.test(t) ? 'js' : /p[iy]th?on|\bpy\b/.test(t) ? 'py' : /\bhtml\b/.test(t) ? 'html' : /\bcss\b/.test(t) ? 'css' : ''; };
+const strongPy = t => /\b(def|elif|print|input|True|False|None)\b|^\s*(if|for|while|else|try|except)\b[^{\n]*:\s*$/m.test(t) && !/[{};]\s*$/m.test(t);
+const strongJs = t => /\b(const|let|var|function|console\.\w+|document\.|alert)\b|=>|===|[{};]\s*$/m.test(t);
+const langPick = pre => pre.dataset.fix || langOf(preText(pre));
 function langOf(t) {
   if (/^\s*(<!--|<!doctype|<\/?[a-z][\w-]*[\s>\/])/i.test(t)) return 'html';
+  if (pageHint === 'js' && !strongPy(t)) return 'js';
+  if (pageHint === 'py' && !strongJs(t)) return 'py';
   if (/\b(def|elif|print|input|import|range|True|False|None)\b|:\s*$/m.test(t) && !/[{};]\s*$/m.test(t)) return 'py';
   if (/^\s*[^\n{()=]+\{\s*$|^\s*[^\n{()=]+\{[^}]*:[^}]*;/m.test(t) && /[\w-]+\s*:\s*[^;\n]+;/.test(t) && !/\b(function|const|let|var|def)\b|=>/.test(t)) return 'css';
   if (/\b(const|let|var|function|console\.\w+|document\.|alert)\b|=>|===|;\s*$/m.test(t)) return 'js';
@@ -526,14 +534,15 @@ const setCaretAt = (el, off) => { const w = document.createTreeWalker(el, NodeFi
   while ((n = w.nextNode())) { if (acc + n.length >= off) { r.setStart(n, off - acc); break; } acc += n.length; }
   if (!n) { r.selectNodeContents(el); r.collapse(false); } else r.collapse(true); const s = getSelection(); s.removeAllRanges(); s.addRange(r); };
 function paintPre(pre, live) {
-  let t = preText(pre); if (live && /\n$/.test(t)) return; const lang = langOf(t);
+  let t = preText(pre); if (live && /\n$/.test(t)) return; const lang = pre.dataset.fix || langOf(t);
   const off = live ? textAround(pre)[0].length : -1; if (!live) t = t.replace(/\n+$/, '');
   const h = HL[lang](t) || '<br>'; pre.dataset.lang = lang; if (pre.innerHTML === h) return; pre.innerHTML = h; if (live) setCaretAt(pre, off);
 }
 // transforma linhas de código soltas (parágrafos) em blocos de código
 const CODE_LINE = [/^(def|class)\s+\w+.*:\s*$/, /^(if|elif|for|while|with|try|except|else|finally)\b.*:\s*(#.*)?$/, /^(import|from)\s+[\w.]+(\s+import\s+[\w*, ]+)?(\s+as\s+\w+)?\s*$/,
   /^(return|break|continue|pass|raise|del|global)\b/, /^(print|input|len|range|int|str|float)\s*\(/, /^[A-Za-z_][\w.]*(\[[^\]]*\])?\s*([+\-*/%]|\/\/)?=\s*[^=\s].{0,100}$/, /^[A-Za-z_][\w.]*\(.*\)\s*;?$/,
-  /^(const|let|var|function|async function|export|document\.|console\.|window\.)/, /^<\/?[a-zA-Z!][^>]*>?/, /^[.#]?[a-zA-Z][\w\-\s,.#:>*]*\{\s*$/, /^[a-z-]+\s*:\s*[^;]+;\s*$/, /^[\])}]+[;,)]*$/];
+  /^(const|let|var|function|async function|export|document\.|console\.|window\.)/, /^<\/?[a-zA-Z!][^>]*>?/, /^[.#]?[a-zA-Z][\w\-\s,.#:>*]*\{\s*$/, /^[a-z-]+\s*:\s*[^;]+;\s*$/, /^[\])}]+[;,)]*$/,
+  /^(if|else|for|while|switch|try|catch|do)\b.*\{\s*$/, /^\}\s*(else\b.*|catch\b.*)?\{?\s*$/, /^[\w.$]+(\+\+|--)\s*;?$/, /=>\s*\{?\s*$/, /^(alert|prompt)\s*\(/];
 const isCode = t => { t = t.trim(); if (!t || t.length > 160) return false; if (/^[A-ZÀ-Ú][a-zà-ú]+(\s+[a-zà-úA-ZÀ-Ú]+){5,}[.!?]?$/.test(t)) return false; return CODE_LINE.some(r => r.test(t)); };
 function codeify(root) {
   const kids = [...root.children]; let changed = false;
@@ -548,17 +557,25 @@ function codeify(root) {
 function codeUI(ed) {
   const note = ed.parentNode; let layer = note.querySelector('.codeui'); if (!layer) { layer = document.createElement('div'); layer.className = 'codeui'; note.appendChild(layer); }
   let raf = 0; const lay = () => { raf = 0; if (!ed.isConnected) return; const pres = [...ed.querySelectorAll('pre')];
-    layer.innerHTML = pres.map((p, i) => { const l = p.dataset.lang || langOf(preText(p)); return `<div class="cbar" style="top:${p.offsetTop}px;left:${p.offsetLeft}px;width:${p.offsetWidth}px"><span class="clang">${LN[l]}</span><span class="sp"></span>${l === 'css' ? '' : `<button data-run="${i}">▶ Rodar</button>`}<button data-copy="${i}">Copiar</button></div>`; }).join(''); };
+    layer.innerHTML = pres.map((p, i) => { const l = p.dataset.fix || p.dataset.lang || langOf(preText(p)); return `<div class="cbar" style="top:${p.offsetTop}px;left:${p.offsetLeft}px;width:${p.offsetWidth}px"><button class="clang" data-lg="${i}" aria-label="Trocar linguagem">${LN[l]} ▾</button><span class="sp"></span>${l === 'css' ? '' : `<button data-run="${i}">▶ Rodar</button>`}<button data-copy="${i}">Copiar</button></div>`; }).join(''); };
   const upd = () => { if (!raf) raf = requestAnimationFrame(lay); };
   layer.onpointerdown = e => e.preventDefault();
   layer.onclick = e => { const b = e.target.closest('button'); if (!b) return; const pres = ed.querySelectorAll('pre');
     if (b.dataset.copy) { const t = preText(pres[b.dataset.copy]).replace(/\n+$/, ''); copyText(t).then(() => toast('Código copiado ✅')); }
-    if (b.dataset.run) runCode(pres[b.dataset.run]); };
+    if (b.dataset.run) runCode(pres[b.dataset.run]);
+    if (b.dataset.lg) langMenu(pres[b.dataset.lg], () => { ed.dispatchEvent(new Event('input')); upd(); }); };
   try { new ResizeObserver(upd).observe(ed); } catch (e) {} addEventListener('resize', upd); upd(); return upd;
+}
+function langMenu(pre, done) {
+  const curL = pre.dataset.fix || '';
+  const opts = [['', '✨', 'Automático', 'Eu descubro sozinho pela página e pelo código'], ['js', '🟨', 'JavaScript', 'console.log, let, const, function…'], ['py', '🐍', 'Python', 'print, input, def, if…:'], ['html', '🌐', 'HTML', '<h1>, <p>, <button>…'], ['css', '🎨', 'CSS', 'cores e estilos']];
+  sheet(`<h3>Linguagem deste código</h3><p class="sub">As cores e o ▶ Rodar mudam conforme a linguagem</p><div class="acts">${opts.map(([k, e, n, d]) => `<button class="act" data-l="${k}" aria-pressed="${k === curL}"><span class="ai">${e}</span><span>${n}${k === curL ? ' ✓' : ''}<small>${esc(d)}</small></span></button>`).join('')}</div>`, (sh, close) => {
+    sh.addEventListener('click', e => { const b = e.target.closest('[data-l]'); if (!b) return; close(); if (b.dataset.l) pre.dataset.fix = b.dataset.l; else delete pre.dataset.fix; paintPre(pre); done(); toast('Agora é ' + (b.dataset.l ? LN[b.dataset.l] : 'automático')); }); });
 }
 const copyText = t => (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).catch(() => { const ta = document.createElement('textarea'); ta.value = t; document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove(); });
 function runCode(pre) {
-  const code = preText(pre).replace(/\n+$/, ''), lang = pre.dataset.lang || langOf(code);
+  const code = preText(pre).replace(/\n+$/, ''); let lang = pre.dataset.lang || langOf(code);
+  if (pre.dataset.fix) lang = pre.dataset.fix;
   if (lang === 'py') return runPy(code);
   let doc = '<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">';
   if (lang === 'html') doc += code;
@@ -701,7 +718,7 @@ function templateMenu(p) {
 }
 
 function viewNote(n) {
-  cur = n; S.last = n.id;
+  cur = n; S.last = n.id; pageHint = hintOf(n);
   bar(`<button class="ib" data-go="${upOf(n)}" aria-label="Voltar">${IC.back}</button><span class="bt"></span>${path(n.id).some(needsLock) ? '<button class="ib lockbtn" data-a="lockall" aria-label="Trancar agora" title="Trancar agora">🔒</button>' : ''}<button class="ib" id="topicsBtn" aria-label="Tópicos e páginas" title="Tópicos e páginas">${IC.topics}</button><button class="ib ${n.fav ? 'on' : ''}" data-a="fav" data-id="${n.id}" aria-label="Favorito">${IC.star(n.fav)}</button><button class="ib" data-more="${n.id}" aria-label="Opções">${IC.more}</button>`);
   $('#main').innerHTML = `<div class="note">${crumbs(path(n.id))}<textarea class="ttl" rows="1" placeholder="Sem título" maxlength="200">${esc(n.name)}</textarea>
     <div class="meta"><span class="m-ed"></span><span class="dot"></span><span class="m-w"></span><span class="dot"></span><span class="m-s ok">Salvo</span></div>
@@ -960,7 +977,7 @@ function sanitize(html) {
     if (c.tagName === 'IMG' && !/^data:image\/(png|jpe?g|webp|gif);base64,[a-z0-9+/=\s]+$/i.test(c.getAttribute('src') || '')) { c.remove(); return; }
     [...c.attributes].forEach(a => { const n = a.name.toLowerCase(), v = a.value;
       if (n === 'class' && (/^(todo|ok)( (todo|ok))?$/.test(v) || (c.tagName === 'SPAN' && /^tk-[a-z]$/.test(v)))) return;
-      if (n === 'data-lang' && c.tagName === 'PRE' && /^(py|js|html|css)$/.test(v)) return;
+      if ((n === 'data-lang' || n === 'data-fix') && c.tagName === 'PRE' && /^(py|js|html|css)$/.test(v)) return;
       if (n === 'src' && c.tagName === 'IMG') return;
       if (n === 'color' && c.tagName === 'FONT' && okColor(v)) return;
       if (n === 'style') { const out = []; for (const k of ['color', 'background-color']) { const m = v.match(new RegExp('(?:^|;)\\s*' + k + ':\\s*([^;]+)', 'i')); if (m && okColor(m[1])) out.push(`${k}: ${m[1].trim()}`); } if (out.length) { c.setAttribute('style', out.join('; ')); return; } }

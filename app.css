@@ -372,3 +372,7 @@ body.dragging [data-drop]{transition:transform .12s,box-shadow .12s}
 .ed .tp-flash{animation:tpf 1.6s ease}
 @keyframes tpf{0%,40%{background:var(--acc3);box-shadow:0 0 0 6px var(--acc3);border-radius:6px}100%{background:transparent;box-shadow:0 0 0 6px transparent}}
 .ed h1,.ed h2,.ed h3{scroll-margin-top:80px}
+
+/* escolher a linguagem do bloco de código */
+.cbar .clang{height:28px;padding:0 10px;border-radius:9px;background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.1);color:#c9cbe0}
+.act[aria-pressed="true"]{background:var(--acc3)}
