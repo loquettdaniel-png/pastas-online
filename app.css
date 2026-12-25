@@ -376,3 +376,16 @@ body.dragging [data-drop]{transition:transform .12s,box-shadow .12s}
 /* escolher a linguagem do bloco de código */
 .cbar .clang{height:28px;padding:0 10px;border-radius:9px;background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.1);color:#c9cbe0}
 .act[aria-pressed="true"]{background:var(--acc3)}
+
+/* janelinha de código que colore na hora */
+.ed pre{overflow-wrap:anywhere;word-break:normal;font-variant-ligatures:none;cursor:text}
+.ed pre.editing{box-shadow:inset 0 0 0 2px var(--acc)}
+.cta{position:absolute;margin:0;border:0;background:transparent;color:transparent;-webkit-text-fill-color:transparent;caret-color:#fff;resize:none;overflow:hidden;outline:none;white-space:pre-wrap;overflow-wrap:anywhere;word-break:normal;font-variant-ligatures:none;box-sizing:border-box;z-index:1;-webkit-tap-highlight-color:transparent}
+.cta::selection{background:rgba(97,175,239,.35);-webkit-text-fill-color:transparent}
+.cbar{z-index:2}
+.cbar .cdel{padding:0 8px}
+.cbar [hidden]{display:none}
+.cbar{gap:5px;padding-left:10px}
+.cbar button{white-space:nowrap;flex:none}
+.cbar .clang{max-width:46%;overflow:hidden;text-overflow:ellipsis}
+.cbar [data-a=run]{background:#2f9e5b;border-color:transparent;color:#fff}

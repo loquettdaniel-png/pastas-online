@@ -529,7 +529,7 @@ function langOf(t) {
   if (/\b(const|let|var|function|console\.\w+|document\.|alert)\b|=>|===|;\s*$/m.test(t)) return 'js';
   return 'py';
 }
-const preText = pre => { const c = pre.cloneNode(true); c.querySelectorAll('br').forEach(b => b.replaceWith('\n')); c.querySelectorAll('div,p').forEach(d => d.before('\n')); return c.textContent; };
+const preText = pre => { const c = pre.cloneNode(true); c.querySelectorAll('br').forEach(b => b.replaceWith('\n')); c.querySelectorAll('div,p').forEach(d => d.before('\n')); return c.textContent.replace(/\u200b/g, ''); };
 const setCaretAt = (el, off) => { const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT); let n, acc = 0; const r = document.createRange();
   while ((n = w.nextNode())) { if (acc + n.length >= off) { r.setStart(n, off - acc); break; } acc += n.length; }
   if (!n) { r.selectNodeContents(el); r.collapse(false); } else r.collapse(true); const s = getSelection(); s.removeAllRanges(); s.addRange(r); };
@@ -554,17 +554,82 @@ function codeify(root) {
   return changed;
 }
 // barra de cada bloco de código: linguagem, rodar e copiar
-function codeUI(ed) {
-  const note = ed.parentNode; let layer = note.querySelector('.codeui'); if (!layer) { layer = document.createElement('div'); layer.className = 'codeui'; note.appendChild(layer); }
-  let raf = 0; const lay = () => { raf = 0; if (!ed.isConnected) return; const pres = [...ed.querySelectorAll('pre')];
-    layer.innerHTML = pres.map((p, i) => { const l = p.dataset.fix || p.dataset.lang || langOf(preText(p)); return `<div class="cbar" style="top:${p.offsetTop}px;left:${p.offsetLeft}px;width:${p.offsetWidth}px"><button class="clang" data-lg="${i}" aria-label="Trocar linguagem">${LN[l]} ▾</button><span class="sp"></span>${l === 'css' ? '' : `<button data-run="${i}">▶ Rodar</button>`}<button data-copy="${i}">Copiar</button></div>`; }).join(''); };
+/* Janelinha de código igual à do StudyCode: um campo de texto transparente por cima do bloco colorido.
+   A cor aparece na hora em que você digita, e fecha ( ) [ ] { } " " sozinho. */
+const PAIRS = { '(': ')', '[': ']', '{': '}', '"': '"', "'": "'", '`': '`' };
+function paintCode(p, v) { const l = p.dataset.fix || langOf(v); p.dataset.lang = l; p.innerHTML = (HL[l](v) || '') + (v === '' || /\n$/.test(v) ? '\u200b' : ''); return l; }
+function exitCode(ed, p) { const ta = document.activeElement; if (ta && ta.classList.contains('cta')) ta.blur(); ed.focus({ preventScroll: true }); exitAfter(p); const s = getSelection(); const n = s.anchorNode && (s.anchorNode.nodeType === 1 ? s.anchorNode : s.anchorNode.parentNode); n && n.scrollIntoView && n.scrollIntoView({ block: 'nearest' }); }
+function codeUI(ed, onChange) {
+  const note = ed.parentNode; let layer = note.querySelector('.codeui'); if (layer) layer.remove(); layer = document.createElement('div'); layer.className = 'codeui'; note.appendChild(layer);
+  const W = new Map(); let raf = 0; const changed = () => onChange && onChange();
+  const place = (p, w) => {
+    const cs = getComputedStyle(p), l = p.dataset.fix || p.dataset.lang || langOf(preText(p));
+    const top = p.offsetTop + 'px', left = p.offsetLeft + 'px', wd = p.offsetWidth + 'px';
+    Object.assign(w.bar.style, { top, left, width: wd });
+    Object.assign(w.ta.style, { top, left, width: wd, height: p.offsetHeight + 'px', fontFamily: cs.fontFamily, fontSize: cs.fontSize, lineHeight: cs.lineHeight, letterSpacing: cs.letterSpacing, tabSize: cs.tabSize, paddingTop: cs.paddingTop, paddingRight: cs.paddingRight, paddingBottom: cs.paddingBottom, paddingLeft: cs.paddingLeft, borderRadius: cs.borderRadius });
+    const lb = LN[l] + ' ▾'; if (w.lg.textContent !== lb) w.lg.textContent = lb; w.run.hidden = l === 'css';
+    if (document.activeElement !== w.ta) { const t = preText(p); if (w.ta.value !== t) w.ta.value = t; }
+  };
+  const make = p => {
+    const ta = document.createElement('textarea'); ta.className = 'cta'; ta.spellcheck = false; ta.setAttribute('autocapitalize', 'off'); ta.setAttribute('autocomplete', 'off'); ta.setAttribute('autocorrect', 'off'); ta.setAttribute('aria-label', 'Código');
+    ta.value = preText(p);
+    const bar = document.createElement('div'); bar.className = 'cbar';
+    bar.innerHTML = '<button class="clang" data-a="lg" aria-label="Trocar linguagem"></button><span class="sp"></span><button data-a="run">▶ Rodar</button><button data-a="copy" class="cdel" aria-label="Copiar código">📋</button><button data-a="del" class="cdel" aria-label="Apagar este código">🗑️</button>';
+    const w = { ta, bar, lg: bar.querySelector('.clang'), run: bar.querySelector('[data-a=run]') }; ta._pre = p;
+    layer.append(ta, bar);
+    const ins = t => { if (!document.execCommand('insertText', false, t)) { const a = ta.selectionStart; ta.setRangeText(t, a, ta.selectionEnd, 'end'); ta.dispatchEvent(new Event('input')); } };
+    const sync = () => { paintCode(p, ta.value); place(p, w); upd(); changed(); };
+    ta.addEventListener('input', sync);
+    ta.addEventListener('focus', () => { p.classList.add('editing'); state(); });
+    ta.addEventListener('blur', () => { p.classList.remove('editing'); paintCode(p, ta.value.replace(/\s+$/, '')); upd(); changed(); });
+    ta.addEventListener('keydown', e => { if (e.key === 'Tab') { e.preventDefault(); ins('    '); } });
+    ta.addEventListener('beforeinput', e => {
+      const t = e.inputType, a = ta.selectionStart, b = ta.selectionEnd, v = ta.value;
+      if (t === 'insertLineBreak' || t === 'insertParagraph') {
+        e.preventDefault();
+        const ls = v.lastIndexOf('\n', a - 1) + 1, line = v.slice(ls, a), ind = line.match(/^[ \t]*/)[0];
+        // Enter numa linha vazia no fim do código = sair da janelinha
+        if (a === b && !line.trim() && !v.slice(a).trim() && (ls > 0 || !v.trim())) { ta.setSelectionRange(Math.max(0, ls - 1), v.length); if (ta.selectionStart !== ta.selectionEnd) document.execCommand('delete') || ta.setRangeText(''); paintCode(p, ta.value); exitCode(ed, p); changed(); return; }
+        const open = /[{(\[:]\s*$/.test(line), nx = v[a];
+        if (open && nx && ')]}'.includes(nx)) { ins('\n' + ind + '    ' + '\n' + ind); const c = a + 1 + ind.length + 4; ta.setSelectionRange(c, c); }
+        else ins('\n' + ind + (open ? '    ' : ''));
+        return;
+      }
+      if (t === 'insertText' && e.data && e.data.length === 1) {
+        const c = e.data, nx = v[a];
+        if (a === b && nx === c && ')]}"\'`'.includes(c)) { e.preventDefault(); ta.setSelectionRange(a + 1, a + 1); return; }
+        if (PAIRS[c]) {
+          if ('"\'`'.includes(c) && /[\wÀ-ÿ]/.test(v[a - 1] || '')) return;
+          if (a === b && nx && !/[\s)\]};,:]/.test(nx)) return;
+          e.preventDefault(); const sel = v.slice(a, b); ins(c + sel + PAIRS[c]); ta.setSelectionRange(a + 1, a + 1 + sel.length);
+        }
+        return;
+      }
+      if (t === 'deleteContentBackward' && a === b && a > 0 && PAIRS[v[a - 1]] && PAIRS[v[a - 1]] === v[a]) { e.preventDefault(); ta.setSelectionRange(a - 1, a + 1); document.execCommand('delete') || (ta.setRangeText(''), ta.dispatchEvent(new Event('input'))); }
+    });
+    bar.addEventListener('pointerdown', e => e.preventDefault());
+    bar.addEventListener('click', e => { const bt = e.target.closest('[data-a]'); if (!bt) return; const k = bt.dataset.a;
+      if (k === 'copy') copyText(ta.value.replace(/\s+$/, '')).then(() => toast('Código copiado ✅'));
+      if (k === 'run') runCode(p);
+      if (k === 'lg') langMenu(p, () => { paintCode(p, ta.value); upd(); changed(); });
+      if (k === 'del') { const par = p.parentNode, nx = p.nextSibling; p.remove(); upd(); changed();
+        toast('Código apagado', () => { par.insertBefore(p, nx && nx.parentNode === par ? nx : null); upd(); changed(); }); }
+    });
+    return w;
+  };
+  const lay = () => { raf = 0; if (!ed.isConnected) return; const pres = [...ed.querySelectorAll('pre')];
+    for (const [p, w] of W) if (!pres.includes(p)) { w.ta.remove(); w.bar.remove(); W.delete(p); }
+    pres.forEach(p => { if (p.getAttribute('contenteditable') !== 'false') p.setAttribute('contenteditable', 'false'); let w = W.get(p); if (!w) { w = make(p); W.set(p, w); } place(p, w); }); };
   const upd = () => { if (!raf) raf = requestAnimationFrame(lay); };
-  layer.onpointerdown = e => e.preventDefault();
-  layer.onclick = e => { const b = e.target.closest('button'); if (!b) return; const pres = ed.querySelectorAll('pre');
-    if (b.dataset.copy) { const t = preText(pres[b.dataset.copy]).replace(/\n+$/, ''); copyText(t).then(() => toast('Código copiado ✅')); }
-    if (b.dataset.run) runCode(pres[b.dataset.run]);
-    if (b.dataset.lg) langMenu(pres[b.dataset.lg], () => { ed.dispatchEvent(new Event('input')); upd(); }); };
+  upd.now = lay;
+  upd.focus = (p, atEnd = true) => { lay(); const w = W.get(p); if (!w) return; w.ta.focus({ preventScroll: true }); if (atEnd) { const n = w.ta.value.length; w.ta.setSelectionRange(n, n); } p.scrollIntoView({ block: 'nearest' }); };
   try { new ResizeObserver(upd).observe(ed); } catch (e) {} addEventListener('resize', upd); upd(); return upd;
+}
+// salva o código limpo (sem os detalhes da janelinha)
+function cleanHtml(ed) {
+  const c = ed.cloneNode(true);
+  c.querySelectorAll('pre').forEach(x => { x.removeAttribute('contenteditable'); x.classList.remove('editing'); if (!x.getAttribute('class')) x.removeAttribute('class'); const t = preText(x).replace(/\s+$/, ''); const l = x.dataset.fix || langOf(t); x.dataset.lang = l; x.innerHTML = HL[l](t) || ''; });
+  return c.innerHTML;
 }
 function langMenu(pre, done) {
   const curL = pre.dataset.fix || '';
@@ -726,13 +791,13 @@ function viewNote(n) {
   const tl = document.createElement('div'); tl.id = 'tools'; tl.innerHTML = `<div class="trow" hidden><span>Tabela</span><button data-tt="row+">+ Linha</button><button data-tt="col+">+ Coluna</button><button data-tt="row-">− Linha</button><button data-tt="col-">− Coluna</button><button data-tt="del" class="red">Apagar</button></div><div class="tin">${TOOLS.map(t => t === '|' ? '<span class="tsep"></span>' : `<button class="tb" data-t="${t[0]}" title="${t[2]}" aria-label="${t[2]}">${t[1]}</button>`).join('')}</div>`; document.body.appendChild(tl);
   const ttl = $('.ttl'), ed = $('.ed');
   if (!n.cz) { if (codeify(ed)) { n.html = ed.innerHTML; n.text = toText(n.html); } n.cz = 1; save(); }
-  tail(ed); ed.querySelectorAll('pre').forEach(p => paintPre(p)); const cui = codeUI(ed); let comp = false, pT = 0;
+  tail(ed); ed.querySelectorAll('pre').forEach(p => paintPre(p)); const cui = codeUI(ed, () => dirty()); let comp = false, pT = 0;
   const live = () => { clearTimeout(pT); pT = setTimeout(() => { const pr = inside('pre'); if (pr && !comp) { paintPre(pr, true); cui(); } }, 380); };
   ed.addEventListener('compositionstart', () => { comp = true; }); ed.addEventListener('compositionend', () => { comp = false; live(); });
   const fit = () => { ttl.style.height = 'auto'; ttl.style.height = ttl.scrollHeight + 'px'; }; fit();
   const meta = (saving) => { $('.m-ed').textContent = 'Editado ' + ago(n.updated); $('.m-w').textContent = plural(words(n.text || ''), 'palavra', 'palavras'); const s = $('.m-s'); s.textContent = saving ? 'Salvando…' : 'Salvo'; s.classList.toggle('ok', !saving); };
   meta(false);
-  const commit = () => { clearTimeout(edT); edT = null; if (!cur) return; cur.html = ed.innerHTML; cur.text = toText(cur.html); cur.name = ttl.value.trim(); touch(cur); save(); meta(false); };
+  const commit = () => { clearTimeout(edT); edT = null; if (!cur) return; cur.html = cleanHtml(ed); cur.text = toText(cur.html); cur.name = ttl.value.trim(); touch(cur); save(); meta(false); };
   const dirty = () => { meta(true); clearTimeout(edT); edT = setTimeout(commit, 700); };
   n._commit = commit;
   ttl.addEventListener('input', () => { fit(); dirty(); const b = $('#bar .bt'); if (b && b.textContent) b.textContent = ttl.value || 'Sem título'; });
@@ -746,7 +811,11 @@ function viewNote(n) {
     if ((e.ctrlKey || e.metaKey) && e.key === 's') { e.preventDefault(); commit(); toast('Salvo'); } });
   ed.addEventListener('click', e => { if (e.target.tagName === 'IMG') { imageMenu(e.target); return; } const lk = e.target.closest('a'); if (lk) { e.preventDefault(); linkMenu(lk); return; } const li = e.target.closest('ul.todo > li'); if (li && e.clientX - li.getBoundingClientRect().left < 28) { li.classList.toggle('ok'); dirty(); } });
   tl.addEventListener('pointerdown', e => { if (e.target.closest('.tb,[data-tt]')) e.preventDefault(); });
-  tl.addEventListener('click', e => { const tt = e.target.closest('[data-tt]'); if (tt) { tableOp(tt.dataset.tt); state(); return; } const b = e.target.closest('.tb'); if (!b) return; if (document.activeElement !== ed) { ed.focus(); placeEnd(ed); } fmt(b.dataset.t); unwrap(ed); dirty(); state(); cui(); });
+  tl.addEventListener('click', e => { const tt = e.target.closest('[data-tt]'); if (tt) { tableOp(tt.dataset.tt); state(); return; } const b = e.target.closest('.tb'); if (!b) return; const t = b.dataset.t, ae = document.activeElement;
+    if (ae && ae.classList.contains('cta')) { if (/^(undo|redo)$/.test(t)) { document.execCommand(t); return; } exitCode(ed, ae._pre); if (t === 'code') { state(); return; } }
+    else if (document.activeElement !== ed) { ed.focus(); placeEnd(ed); }
+    if (t === 'code') { const blk = inside('pre'); if (!blk) { fmt('code'); unwrap(ed); const np = inside('pre'); if (np) { const txt = preText(np).replace(/\n$/, ''); np.textContent = txt; cui.focus(np); } } dirty(); state(); return; }
+    fmt(t); unwrap(ed); dirty(); state(); cui(); });
   const io = new IntersectionObserver(([e]) => { const t = $('#bar .bt'); if (t) t.textContent = e.isIntersecting ? '' : (ttl.value || 'Sem título'); }); io.observe(ttl);
   if (!n.name && !n.html) setTimeout(() => ttl.focus(), 80);
   $('#topicsBtn').onclick = () => topicsMenu(n, ed, dirty);
@@ -839,7 +908,7 @@ function fmt(t) {
 function state() {
   const tl = $('#tools'); if (!tl) return;
   const q2 = c => { try { return document.queryCommandState(c); } catch (e) { return false; } };
-  const on = { b: q2('bold'), i: q2('italic'), u: q2('underline'), s: q2('strikeThrough'), h1: !!inside('h1'), h2: !!inside('h2'), quote: !!inside('blockquote'), code: !!inside('pre'), ol: !!inside('ol'), todo: !!inside('ul.todo') };
+  const on = { b: q2('bold'), i: q2('italic'), u: q2('underline'), s: q2('strikeThrough'), h1: !!inside('h1'), h2: !!inside('h2'), quote: !!inside('blockquote'), code: !!inside('pre') || !!(document.activeElement && document.activeElement.classList.contains('cta')), ol: !!inside('ol'), todo: !!inside('ul.todo') };
   on.ul = !!inside('ul') && !on.todo;
   tl.querySelectorAll('.tb').forEach(b => b.classList.toggle('on', !!on[b.dataset.t])); const tr = tl.querySelector('.trow'); if (tr) tr.hidden = !inside('td,th');
 }
