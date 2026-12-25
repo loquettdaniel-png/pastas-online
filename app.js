@@ -790,6 +790,7 @@ function viewNote(n) {
     <div class="ed" contenteditable="true" spellcheck="true" data-ph="Comece a escrever aqui…">${n.html || ''}</div></div>`;
   const tl = document.createElement('div'); tl.id = 'tools'; tl.innerHTML = `<div class="trow" hidden><span>Tabela</span><button data-tt="row+">+ Linha</button><button data-tt="col+">+ Coluna</button><button data-tt="row-">− Linha</button><button data-tt="col-">− Coluna</button><button data-tt="del" class="red">Apagar</button></div><div class="tin">${TOOLS.map(t => t === '|' ? '<span class="tsep"></span>' : `<button class="tb" data-t="${t[0]}" title="${t[2]}" aria-label="${t[2]}">${t[1]}</button>`).join('')}</div>`; document.body.appendChild(tl);
   const ttl = $('.ttl'), ed = $('.ed');
+  if (fixLines(ed)) { n.html = ed.innerHTML; n.text = toText(n.html); save(); }
   if (!n.cz) { if (codeify(ed)) { n.html = ed.innerHTML; n.text = toText(n.html); } n.cz = 1; save(); }
   tail(ed); ed.querySelectorAll('pre').forEach(p => paintPre(p)); const cui = codeUI(ed, () => dirty()); let comp = false, pT = 0;
   const live = () => { clearTimeout(pT); pT = setTimeout(() => { const pr = inside('pre'); if (pr && !comp) { paintPre(pr, true); cui(); } }, 380); };
@@ -804,6 +805,10 @@ function viewNote(n) {
   ttl.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); ed.focus(); placeEnd(ed); } });
   ed.addEventListener('blur', () => { if (tail(ed)) dirty(); });
   ed.addEventListener('input', () => { unwrap(ed); ed.querySelectorAll('ul.todo li.ok').forEach(li => { if (!li.textContent.trim()) li.classList.remove('ok'); }); if (ed.childNodes.length === 1 && ed.firstChild.nodeName === 'BR') ed.innerHTML = ''; if (inside('pre')) live(); cui(); dirty(); });
+  // escrever --- (ou ___) e apertar Enter vira uma linha
+  ed.addEventListener('beforeinput', e => { if (e.inputType !== 'insertParagraph' && e.inputType !== 'insertLineBreak') return; const sl = getSelection(); let b = sl.anchorNode; while (b && b.parentNode !== ed) b = b.parentNode;
+    if (!b || b === ed || b.nodeType !== 1 || !/^(P|DIV)$/.test(b.tagName) || !/^\s*(-{3,}|_{3,}|—{2,}|={3,})\s*$/.test(b.textContent)) return;
+    e.preventDefault(); b.innerHTML = '<br>'; const r = document.createRange(); r.setStart(b, 0); r.collapse(true); sl.removeAllRanges(); sl.addRange(r); insertLine(); dirty(); }, true);
   ed.addEventListener('paste', e => { const t = e.clipboardData && e.clipboardData.getData('text/plain'); if (t == null) return; e.preventDefault(); pasteText(ed, t); dirty(); });
   ed.addEventListener('beforeinput', e => { const t = e.inputType === 'insertFromPaste' ? (e.dataTransfer && e.dataTransfer.getData('text/plain')) : e.inputType === 'insertText' ? e.data : null; if (!t || !e.cancelable) return; if (e.inputType === 'insertText' && t.indexOf('\n') < 0 && t.length < 200) return; e.preventDefault(); pasteText(ed, t); dirty(); });
   ed.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { const pre = inside('pre'); if (pre && atEnd(pre) && /(^|\n)[ \t]*$/.test(textAround(pre)[0])) { e.preventDefault(); trimEnd(pre); exitAfter(pre); dirty(); return; } }
@@ -894,6 +899,21 @@ const pasteText = (ed, t) => {
   last.scrollIntoView({ block: 'center' });
 };
 const placeEnd = el => { const r = document.createRange(); r.selectNodeContents(el); r.collapse(false); const s = getSelection(); s.removeAllRanges(); s.addRange(r); };
+// linha que separa os assuntos: entra no lugar onde você está e o cursor já vai para baixo dela
+function insertLine() {
+  const ed = $('.ed'); if (!ed) return; const s = getSelection();
+  if (!s.rangeCount || !ed.contains(s.anchorNode)) { ed.focus(); placeEnd(ed); }
+  let blk = s.anchorNode; while (blk && blk.parentNode !== ed) blk = blk.parentNode;
+  const hr = document.createElement('hr'), p = document.createElement('p'); p.innerHTML = '<br>';
+  if (!blk || blk === ed) { ed.append(hr, p); }
+  else if (!blk.textContent.trim() && !(blk.querySelector && blk.querySelector('img,pre,table'))) { blk.replaceWith(hr); hr.after(p); }
+  else { blk.after(hr); hr.after(p); }
+  const r = document.createRange(); r.setStart(p, 0); r.collapse(true); s.removeAllRanges(); s.addRange(r); p.scrollIntoView({ block: 'nearest' });
+}
+// "linhas feitas à mão" (____ , ---- ou espaços sublinhados) viram uma linha de verdade
+const isHandLine = el => { if (!/^(P|DIV)$/.test(el.tagName) || el.querySelector('img,pre,table')) return false; const t = el.textContent.replace(/\u00a0/g, ' ');
+  if (/^\s*([_\-—–=─]\s*){5,}$/.test(t)) return true; return t.length >= 8 && !t.trim() && !!el.querySelector('u'); };
+function fixLines(ed) { let ch = false; [...ed.children].forEach(el => { if (isHandLine(el)) { const hr = document.createElement('hr'); el.replaceWith(hr); ch = true; } }); return ch; }
 function fmt(t) {
   const X = (c, v) => document.execCommand(c, false, v);
   const pre = inside('pre'); if (pre && t !== 'code' && /^(p|h1|h2|quote|ul|ol|todo|hr|img|table)$/.test(t)) { trimEnd(pre); exitAfter(pre); if (t === 'p') return; }
@@ -903,7 +923,7 @@ function fmt(t) {
     ul: () => { const u = inside('ul'); if (u && u.classList.contains('todo')) { u.classList.remove('todo'); return; } X('insertUnorderedList'); },
     ol: () => X('insertOrderedList'),
     todo: () => { const u = inside('ul'); if (u && u.classList.contains('todo')) { X('insertUnorderedList'); return; } if (!u) X('insertUnorderedList'); const n = inside('ul'); if (n) n.classList.add('todo'); },
-    quote: () => block('blockquote'), code: () => block('pre'), hr: () => { X('insertHorizontalRule'); }, img: pickImage, table: () => inside('table') ? toast('Use a barra da tabela para mudar linhas e colunas') : insertTable(), link: () => linkDialog(), color: colorDialog, mic: voice, undo: () => X('undo'), redo: () => X('redo') })[t]();
+    quote: () => block('blockquote'), code: () => block('pre'), hr: () => insertLine(), img: pickImage, table: () => inside('table') ? toast('Use a barra da tabela para mudar linhas e colunas') : insertTable(), link: () => linkDialog(), color: colorDialog, mic: voice, undo: () => X('undo'), redo: () => X('redo') })[t]();
 }
 function state() {
   const tl = $('#tools'); if (!tl) return;

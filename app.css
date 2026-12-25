@@ -389,3 +389,6 @@ body.dragging [data-drop]{transition:transform .12s,box-shadow .12s}
 .cbar button{white-space:nowrap;flex:none}
 .cbar .clang{max-width:46%;overflow:hidden;text-overflow:ellipsis}
 .cbar [data-a=run]{background:#2f9e5b;border-color:transparent;color:#fff}
+
+/* linha separadora bem visível */
+.ed hr{border:0;height:3px;background:color-mix(in srgb,var(--ink) 70%,transparent);margin:1.6em 0;border-radius:3px}
