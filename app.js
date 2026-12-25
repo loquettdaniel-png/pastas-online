@@ -154,6 +154,7 @@ const words = t => (t.match(/\S+/g) || []).length;
 const foldSVG = c => `<svg viewBox="0 0 48 48" aria-hidden="true"><path d="M4 12a4 4 0 0 1 4-4h11.5l4 4H40a4 4 0 0 1 4 4v20a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4z" fill="${c}" opacity=".5"/><path d="M4 18.5a4 4 0 0 1 4-4h32a4 4 0 0 1 4 4V36a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4z" fill="${c}"/><path d="M9 18h30" stroke="#fff" stroke-opacity=".38" stroke-width="2" stroke-linecap="round"/></svg>`;
 const fold = (it, s = 46) => `<span class="fold" style="--c:${it.color};--s:${s}px;width:${s}px;height:${s}px">${foldSVG(it.color)}${it.icon ? `<em>${it.icon}</em>` : ''}</span>`;
 const IC = {
+  topics: '<svg viewBox="0 0 24 24" width="22" height="22"><path d="M9 6h11M9 12h11M9 18h11" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/><circle cx="4.5" cy="6" r="1.6" fill="currentColor"/><circle cx="4.5" cy="12" r="1.6" fill="currentColor"/><circle cx="4.5" cy="18" r="1.6" fill="currentColor"/></svg>',
   back: '<svg viewBox="0 0 24 24" width="24" height="24"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   more: '<svg viewBox="0 0 24 24" width="22" height="22"><circle cx="5" cy="12" r="2" fill="currentColor"/><circle cx="12" cy="12" r="2" fill="currentColor"/><circle cx="19" cy="12" r="2" fill="currentColor"/></svg>',
   search: '<svg viewBox="0 0 24 24" width="22" height="22"><circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="2.2"/><path d="M20 20l-4-4" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>',
@@ -689,6 +690,7 @@ const TEMPLATES = [
   ['📔', 'Diário', 'Como foi o seu dia', () => `<p><b>${new Date().toLocaleDateString('pt-BR', { weekday: 'long', day: 'numeric', month: 'long' })}</b></p><h2>O que aconteceu hoje</h2><p>${E0}</p><h2>Algo bom 😊</h2><p>${E0}</p><h2>O que eu aprendi</h2><p>${E0}</p><h2>Amanhã eu quero…</h2><ul class="todo"><li>${E0}</li></ul>`],
   ['🎬', 'Roteiro de vídeo', 'Gancho, partes e final', () => `<p><b>Título:</b> ${E0}</p><p><b>Ideia em uma frase:</b> ${E0}</p><h2>Gancho (primeiros 5 segundos)</h2><p>${E0}</p><h2>Partes do vídeo</h2><ol><li>${E0}</li><li>${E0}</li><li>${E0}</li></ol><h2>Final e chamada</h2><p>${E0}</p><h2>Preciso de</h2><ul class="todo"><li>${E0}</li></ul>`],
   ['💻', 'Guia de programação', 'Explicação, exemplo e exercício', () => `<h2>O que é</h2><p>${E0}</p><h2>Exemplo</h2><pre>print("Olá, mundo!")</pre><h2>Como funciona</h2><ul><li>${E0}</li></ul><h2>Exercício</h2><ul class="todo"><li>${E0}</li></ul>`],
+  ['🧑‍💻', 'O que eu aprendi (programação)', 'Um tópico para cada aula, fácil de achar', () => `<p><b>Linguagem:</b> ${E0}</p><h2>Aula 1: ${E0}</h2><p><b>O que aprendi:</b> ${E0}</p><pre>// meu exemplo</pre><p><b>Dúvidas:</b> ${E0}</p><h2>Aula 2: ${E0}</h2><p><b>O que aprendi:</b> ${E0}</p><pre>// meu exemplo</pre><p><b>Dúvidas:</b> ${E0}</p><p>💡 Toque no botão 📑 lá em cima para ver todas as aulas pelo nome e criar uma nova.</p>`],
   ['💡', 'Ideias', 'Anote tudo sem filtro', () => `<h2>Ideias</h2><ul><li>${E0}</li><li>${E0}</li><li>${E0}</li></ul><h2>A melhor ideia</h2><p>${E0}</p><h2>Próximo passo</h2><ul class="todo"><li>${E0}</li></ul>`],
   ['📅', 'Planejamento da semana', 'Um espaço para cada dia', () => ['Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado', 'Domingo'].map(d => `<h2>${d}</h2><ul class="todo"><li>${E0}</li></ul>`).join('')],
   ['🍳', 'Receita', 'Ingredientes e modo de preparo', () => `<p><b>Tempo:</b> ${E0}</p><p><b>Porções:</b> ${E0}</p><h2>Ingredientes</h2><ul class="todo"><li>${E0}</li><li>${E0}</li></ul><h2>Modo de preparo</h2><ol><li>${E0}</li><li>${E0}</li></ol>`],
@@ -700,7 +702,7 @@ function templateMenu(p) {
 
 function viewNote(n) {
   cur = n; S.last = n.id;
-  bar(`<button class="ib" data-go="${upOf(n)}" aria-label="Voltar">${IC.back}</button><span class="bt"></span>${path(n.id).some(needsLock) ? '<button class="ib lockbtn" data-a="lockall" aria-label="Trancar agora" title="Trancar agora">🔒</button>' : ''}<button class="ib ${n.fav ? 'on' : ''}" data-a="fav" data-id="${n.id}" aria-label="Favorito">${IC.star(n.fav)}</button><button class="ib" data-more="${n.id}" aria-label="Opções">${IC.more}</button>`);
+  bar(`<button class="ib" data-go="${upOf(n)}" aria-label="Voltar">${IC.back}</button><span class="bt"></span>${path(n.id).some(needsLock) ? '<button class="ib lockbtn" data-a="lockall" aria-label="Trancar agora" title="Trancar agora">🔒</button>' : ''}<button class="ib" id="topicsBtn" aria-label="Tópicos e páginas" title="Tópicos e páginas">${IC.topics}</button><button class="ib ${n.fav ? 'on' : ''}" data-a="fav" data-id="${n.id}" aria-label="Favorito">${IC.star(n.fav)}</button><button class="ib" data-more="${n.id}" aria-label="Opções">${IC.more}</button>`);
   $('#main').innerHTML = `<div class="note">${crumbs(path(n.id))}<textarea class="ttl" rows="1" placeholder="Sem título" maxlength="200">${esc(n.name)}</textarea>
     <div class="meta"><span class="m-ed"></span><span class="dot"></span><span class="m-w"></span><span class="dot"></span><span class="m-s ok">Salvo</span></div>
     <div class="ed" contenteditable="true" spellcheck="true" data-ph="Comece a escrever aqui…">${n.html || ''}</div></div>`;
@@ -730,6 +732,50 @@ function viewNote(n) {
   tl.addEventListener('click', e => { const tt = e.target.closest('[data-tt]'); if (tt) { tableOp(tt.dataset.tt); state(); return; } const b = e.target.closest('.tb'); if (!b) return; if (document.activeElement !== ed) { ed.focus(); placeEnd(ed); } fmt(b.dataset.t); unwrap(ed); dirty(); state(); cui(); });
   const io = new IntersectionObserver(([e]) => { const t = $('#bar .bt'); if (t) t.textContent = e.isIntersecting ? '' : (ttl.value || 'Sem título'); }); io.observe(ttl);
   if (!n.name && !n.html) setTimeout(() => ttl.focus(), 80);
+  $('#topicsBtn').onclick = () => topicsMenu(n, ed, dirty);
+}
+
+/* 📑 Tópicos: acha cada assunto da página pelo nome, cria tópicos novos e pula para outras páginas da pasta */
+const fold0 = x => (x || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+function topicsMenu(n, ed, dirty) {
+  let tab = 'top';
+  const heads = () => [...ed.querySelectorAll('h1, h2, h3')].filter(h => h.textContent.trim());
+  sheet(`<h3>📑 Tópicos</h3><p class="sub">Ache cada assunto pelo nome e toque para ir até ele</p>
+    <div class="tp-tabs"><button data-tpt="top" aria-pressed="true">Nesta página</button><button data-tpt="pg" aria-pressed="false">Outras páginas</button></div>
+    <div class="tp-new"><input class="fld" id="tpName" maxlength="120" placeholder="Ex.: Aula 5: Funções" enterkeyhint="done"><button class="btn" id="tpAdd">＋ Criar</button></div>
+    <div class="tp-search"><span>${IC.search}</span><input id="tpQ" placeholder="Procurar pelo nome…" aria-label="Procurar"></div><div id="tpList"></div>`, (sh, close) => {
+    const L = sh.querySelector('#tpList'), Q = sh.querySelector('#tpQ'), NW = sh.querySelector('.tp-new');
+    const draw = () => {
+      const q = fold0(Q.value); NW.hidden = tab !== 'top';
+      if (tab === 'top') {
+        const hs = heads(); let n1 = 0, n2 = 0;
+        const rows = hs.map((h, i) => { const lv = h.tagName === 'H1' ? 1 : 2; if (lv === 1) { n1++; n2 = 0; } else n2++; return { h, i, lv, num: lv === 1 ? `${n1}` : n1 ? `${n1}.${n2}` : `${n2}` }; }).filter(r => !q || fold0(r.num + ' ' + r.h.textContent).includes(q));
+        L.innerHTML = rows.length ? rows.map(r => `<button class="tp-it lv${r.lv}" data-h="${r.i}"><span class="tp-n">${r.num}</span><span class="tp-t">${esc(r.h.textContent.trim())}</span><span class="tp-x">›</span></button>`).join('')
+          : `<div class="tp-empty">${hs.length ? 'Nenhum tópico com esse nome.' : 'Esta página ainda não tem tópicos.<br>Escreva um nome ali em cima e toque em <b>＋ Criar</b>. Cada tópico vira um título na página e aparece nesta lista.'}</div>`;
+      } else {
+        const sib = sorted(kids(n.parent).filter(x => x.type === 'note')).filter(x => !q || fold0(nm(x) + ' ' + (x.text || '')).includes(q));
+        L.innerHTML = sib.length ? sib.map(x => `<button class="tp-it lv1 ${x.id === n.id ? 'here' : ''}" data-pg="${x.id}"><span class="tp-n">📝</span><span class="tp-t">${esc(nm(x))}${x.id === n.id ? ' <small>(você está aqui)</small>' : ''}</span><span class="tp-x">›</span></button>`).join('') : '<div class="tp-empty">Nenhuma página com esse nome.</div>';
+      }
+    };
+    sh.querySelectorAll('[data-tpt]').forEach(b => b.onclick = () => { tab = b.dataset.tpt; sh.querySelectorAll('[data-tpt]').forEach(x => x.setAttribute('aria-pressed', x === b)); draw(); });
+    Q.oninput = draw;
+    L.addEventListener('click', e => {
+      const b = e.target.closest('[data-h],[data-pg]'); if (!b) return; close();
+      if (b.dataset.pg) { if (b.dataset.pg !== n.id) go('/n/' + b.dataset.pg); return; }
+      const h = heads()[+b.dataset.h]; if (!h) return;
+      h.scrollIntoView({ block: 'start', behavior: 'smooth' }); h.classList.remove('tp-flash'); void h.offsetWidth; h.classList.add('tp-flash');
+    });
+    const add = () => {
+      const name = sh.querySelector('#tpName').value.trim(); if (!name) { sh.querySelector('#tpName').focus(); return; }
+      close(); tail(ed);
+      const h = document.createElement('h2'); h.textContent = name; const pa = document.createElement('p'); pa.innerHTML = '<br>';
+      const last = ed.lastElementChild; if (last && last.tagName === 'P' && !last.textContent.trim() && !last.querySelector('img')) last.before(h); else ed.appendChild(h);
+      h.after(pa); ed.focus(); const r = document.createRange(); r.setStart(pa, 0); r.collapse(true); const sl = getSelection(); sl.removeAllRanges(); sl.addRange(r);
+      setTimeout(() => h.scrollIntoView({ block: 'start', behavior: 'smooth' }), 60); dirty(); toast('Tópico criado: ' + name);
+    };
+    sh.querySelector('#tpAdd').onclick = add; sh.querySelector('#tpName').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); add(); } });
+    draw();
+  });
 }
 const selNode = () => { const s = getSelection(); if (!s.rangeCount) return null; let n = s.anchorNode; return n && n.nodeType === 3 ? n.parentNode : n; };
 const inside = sel => { const n = selNode(); const ed = $('.ed'); const x = n && n.closest && n.closest(sel); return x && ed && ed.contains(x) ? x : null; };
