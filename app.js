@@ -581,7 +581,7 @@ function codeUI(ed, onChange) {
     const sync = () => { paintCode(p, ta.value); place(p, w); upd(); changed(); };
     ta.addEventListener('input', sync);
     ta.addEventListener('focus', () => { p.classList.add('editing'); state(); });
-    ta.addEventListener('blur', () => { p.classList.remove('editing'); paintCode(p, ta.value.replace(/\s+$/, '')); upd(); changed(); });
+    ta.addEventListener('blur', () => { setTimeout(state, 0); p.classList.remove('editing'); paintCode(p, ta.value.replace(/\s+$/, '')); upd(); changed(); });
     ta.addEventListener('keydown', e => { if (e.key === 'Tab') { e.preventDefault(); ins('    '); } });
     ta.addEventListener('beforeinput', e => {
       const t = e.inputType, a = ta.selectionStart, b = ta.selectionEnd, v = ta.value;
@@ -788,7 +788,7 @@ function viewNote(n) {
   $('#main').innerHTML = `<div class="note">${crumbs(path(n.id))}<textarea class="ttl" rows="1" placeholder="Sem título" maxlength="200">${esc(n.name)}</textarea>
     <div class="meta"><span class="m-ed"></span><span class="dot"></span><span class="m-w"></span><span class="dot"></span><span class="m-s ok">Salvo</span></div>
     <div class="ed" contenteditable="true" spellcheck="true" data-ph="Comece a escrever aqui…">${n.html || ''}</div></div>`;
-  const tl = document.createElement('div'); tl.id = 'tools'; tl.innerHTML = `<div class="trow" hidden><span>Tabela</span><button data-tt="row+">+ Linha</button><button data-tt="col+">+ Coluna</button><button data-tt="row-">− Linha</button><button data-tt="col-">− Coluna</button><button data-tt="del" class="red">Apagar</button></div><div class="tin">${TOOLS.map(t => t === '|' ? '<span class="tsep"></span>' : `<button class="tb" data-t="${t[0]}" title="${t[2]}" aria-label="${t[2]}">${t[1]}</button>`).join('')}</div>`; document.body.appendChild(tl);
+  const tl = document.createElement('div'); tl.id = 'tools'; tl.innerHTML = `<div class="trow" hidden><span>Tabela</span><button data-tt="row+">+ Linha</button><button data-tt="col+">+ Coluna</button><button data-tt="row-">− Linha</button><button data-tt="col-">− Coluna</button><button data-tt="del" class="red">Apagar</button></div><div class="krow" hidden></div><div class="tin">${TOOLS.map(t => t === '|' ? '<span class="tsep"></span>' : `<button class="tb" data-t="${t[0]}" title="${t[2]}" aria-label="${t[2]}">${t[1]}</button>`).join('')}</div>`; document.body.appendChild(tl);
   const ttl = $('.ttl'), ed = $('.ed');
   if (fixLines(ed)) { n.html = ed.innerHTML; n.text = toText(n.html); save(); }
   if (!n.cz) { if (codeify(ed)) { n.html = ed.innerHTML; n.text = toText(n.html); } n.cz = 1; save(); }
@@ -815,7 +815,8 @@ function viewNote(n) {
     if (e.key === 'Tab') { e.preventDefault(); if (inside('li') && !inside('pre')) document.execCommand(e.shiftKey ? 'outdent' : 'indent'); else document.execCommand('insertText', false, '    '); }
     if ((e.ctrlKey || e.metaKey) && e.key === 's') { e.preventDefault(); commit(); toast('Salvo'); } });
   ed.addEventListener('click', e => { if (e.target.tagName === 'IMG') { imageMenu(e.target); return; } const lk = e.target.closest('a'); if (lk) { e.preventDefault(); linkMenu(lk); return; } const li = e.target.closest('ul.todo > li'); if (li && e.clientX - li.getBoundingClientRect().left < 28) { li.classList.toggle('ok'); dirty(); } });
-  tl.addEventListener('pointerdown', e => { if (e.target.closest('.tb,[data-tt]')) e.preventDefault(); });
+  tl.addEventListener('pointerdown', e => { if (e.target.closest('.tb,[data-tt],[data-k]')) e.preventDefault(); });
+  tl.addEventListener('click', e => { const k = e.target.closest('[data-k]'); if (!k) return; const ta = document.activeElement; if (!ta || !ta.classList.contains('cta')) return; if (k.dataset.k === 'out') { exitCode(ed, ta._pre); state(); return; } typeKey(ta, KEYS[k.dataset.l][+k.dataset.k]); });
   tl.addEventListener('click', e => { const tt = e.target.closest('[data-tt]'); if (tt) { tableOp(tt.dataset.tt); state(); return; } const b = e.target.closest('.tb'); if (!b) return; const t = b.dataset.t, ae = document.activeElement;
     if (ae && ae.classList.contains('cta')) { if (/^(undo|redo)$/.test(t)) { document.execCommand(t); return; } exitCode(ed, ae._pre); if (t === 'code') { state(); return; } }
     else if (document.activeElement !== ed) { ed.focus(); placeEnd(ed); }
@@ -925,8 +926,31 @@ function fmt(t) {
     todo: () => { const u = inside('ul'); if (u && u.classList.contains('todo')) { X('insertUnorderedList'); return; } if (!u) X('insertUnorderedList'); const n = inside('ul'); if (n) n.classList.add('todo'); },
     quote: () => block('blockquote'), code: () => block('pre'), hr: () => insertLine(), img: pickImage, table: () => inside('table') ? toast('Use a barra da tabela para mudar linhas e colunas') : insertTable(), link: () => linkDialog(), color: colorDialog, mic: voice, undo: () => X('undo'), redo: () => X('redo') })[t]();
 }
+/* ⌨️ Barra de símbolos: aparece quando você escreve dentro de um código */
+const KEYS = {
+  js: [['⇥', '    ', 0, 'Tab'], ['( )', '()', 1], ['{ }', '{}', 1], ['[ ]', '[]', 1], ['" "', '""', 1], ['` `', '``', 1, 'crase'], ['${ }', '${}', 1, 'encaixar'], ['=', ' = ', 0, 'guardar'], ['===', ' === ', 0, 'é igual?'], ['!==', ' !== ', 0, 'diferente?'], ['>', ' > ', 0, 'maior'], ['<', ' < ', 0, 'menor'], ['>=', ' >= ', 0, 'maior ou igual'], ['<=', ' <= ', 0, 'menor ou igual'], ['&&', ' && ', 0, 'E'], ['||', ' || ', 0, 'OU'], ['!', '!', 0, 'NÃO'], ['+', ' + '], ['-', ' - '], ['*', ' * ', 0, 'vezes'], ['/', ' / ', 0, 'dividir'], ['%', ' % ', 0, 'resto'], [';', ';'], ['.', '.'], [',', ', '], ['=>', ' => ', 0, 'seta'], ['//', '// ', 0, 'comentário'], ['log', 'console.log()', 1, 'mostrar']],
+  py: [['⇥', '    ', 0, 'Tab'], ['( )', '()', 1], ['" "', '""', 1], ['f" "', 'f""', 1, 'f-string'], ['{ }', '{}', 1], ['[ ]', '[]', 1], [':', ':'], ['=', ' = ', 0, 'guardar'], ['==', ' == ', 0, 'é igual?'], ['!=', ' != ', 0, 'diferente?'], ['>', ' > ', 0, 'maior'], ['<', ' < ', 0, 'menor'], ['>=', ' >= ', 0, 'maior ou igual'], ['<=', ' <= ', 0, 'menor ou igual'], ['and', ' and ', 0, 'E'], ['or', ' or ', 0, 'OU'], ['not', 'not ', 0, 'NÃO'], ['+', ' + '], ['-', ' - '], ['*', ' * ', 0, 'vezes'], ['/', ' / ', 0, 'dividir'], ['//', ' // ', 0, 'divisão inteira'], ['%', ' % ', 0, 'resto'], ['**', ' ** ', 0, 'potência'], ['.', '.'], [',', ', '], ['#', '# ', 0, 'comentário'], ['print', 'print()', 1, 'mostrar']],
+  html: [['⇥', '    ', 0, 'Tab'], ['< >', '<>', 1], ['</ >', '</>', 1, 'fechar'], ['" "', '""', 1], ['=', '='], ['/', '/'], ['{ }', '{}', 1], ['( )', '()', 1], [':', ': '], [';', ';'], ['.', '.'], ['#', '#']],
+  css: [['⇥', '    ', 0, 'Tab'], ['{ }', '{}', 1], [':', ': '], [';', ';'], ['.', '.'], ['#', '#'], ['px', 'px'], ['%', '%'], ['( )', '()', 1], ['" "', '""', 1], [',', ', '], ['-', '-']]
+};
+function typeKey(ta, k) {
+  let t = k[1]; const a = ta.selectionStart, prev = ta.value[a - 1];
+  if (t[0] === ' ' && (a === 0 || prev === ' ' || prev === '\n' || prev === '(')) t = t.slice(1);
+  if (!document.execCommand('insertText', false, t)) { ta.setRangeText(t, a, ta.selectionEnd, 'end'); ta.dispatchEvent(new Event('input')); }
+  if (k[2]) { const c = ta.selectionStart - k[2]; ta.setSelectionRange(c, c); }
+}
+let kLang = '';
+function keysFor(tl) {
+  const kr = tl.querySelector('.krow'), tin = tl.querySelector('.tin'); if (!kr) return;
+  const ta = document.activeElement && document.activeElement.classList.contains('cta') ? document.activeElement : null;
+  kr.hidden = !ta; tin.hidden = !!ta; if (!ta) { kLang = ''; return; }
+  const p = ta._pre, l = (p && (p.dataset.fix || p.dataset.lang || langOf(preText(p)))) || 'js', L = KEYS[l] ? l : 'js';
+  if (kLang === L) return; kLang = L;
+  kr.innerHTML = `<button class="kb kout" data-k="out" aria-label="Sair do código">Aa<small>texto</small></button>` + KEYS[L].map((k, i) => `<button class="kb" data-l="${L}" data-k="${i}" aria-label="${esc(k[3] || k[0])}">${esc(k[0])}${k[3] ? `<small>${esc(k[3])}</small>` : ''}</button>`).join('');
+  kr.scrollLeft = 0;
+}
 function state() {
-  const tl = $('#tools'); if (!tl) return;
+  const tl = $('#tools'); if (!tl) return; keysFor(tl);
   const q2 = c => { try { return document.queryCommandState(c); } catch (e) { return false; } };
   const on = { b: q2('bold'), i: q2('italic'), u: q2('underline'), s: q2('strikeThrough'), h1: !!inside('h1'), h2: !!inside('h2'), quote: !!inside('blockquote'), code: !!inside('pre') || !!(document.activeElement && document.activeElement.classList.contains('cta')), ol: !!inside('ol'), todo: !!inside('ul.todo') };
   on.ul = !!inside('ul') && !on.todo;
