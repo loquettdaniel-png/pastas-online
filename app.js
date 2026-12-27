@@ -823,8 +823,8 @@ function viewNote(n) {
   ed.addEventListener('beforeinput', e => { if (e.inputType !== 'insertParagraph' && e.inputType !== 'insertLineBreak') return; const sl = getSelection(); let b = sl.anchorNode; while (b && b.parentNode !== ed) b = b.parentNode;
     if (!b || b === ed || b.nodeType !== 1 || !/^(P|DIV)$/.test(b.tagName) || !/^\s*(-{3,}|_{3,}|—{2,}|={3,})\s*$/.test(b.textContent)) return;
     e.preventDefault(); b.innerHTML = '<br>'; const r = document.createRange(); r.setStart(b, 0); r.collapse(true); sl.removeAllRanges(); sl.addRange(r); insertLine(); dirty(); }, true);
-  ed.addEventListener('paste', e => { const t = e.clipboardData && e.clipboardData.getData('text/plain'); if (t == null) return; e.preventDefault(); pasteText(ed, t); dirty(); });
-  ed.addEventListener('beforeinput', e => { const t = e.inputType === 'insertFromPaste' ? (e.dataTransfer && e.dataTransfer.getData('text/plain')) : e.inputType === 'insertText' ? e.data : null; if (!t || !e.cancelable) return; if (e.inputType === 'insertText' && t.indexOf('\n') < 0 && t.length < 200) return; e.preventDefault(); pasteText(ed, t); dirty(); });
+  ed.addEventListener('paste', e => { const t = e.clipboardData && e.clipboardData.getData('text/plain'); if (t == null) return; e.preventDefault(); pasteText(ed, t, e.clipboardData.getData('text/html')); dirty(); });
+  ed.addEventListener('beforeinput', e => { const t = e.inputType === 'insertFromPaste' ? (e.dataTransfer && e.dataTransfer.getData('text/plain')) : e.inputType === 'insertText' ? e.data : null; if (!t || !e.cancelable) return; if (e.inputType === 'insertText' && t.indexOf('\n') < 0 && t.length < 200) return; e.preventDefault(); pasteText(ed, t, e.inputType === 'insertFromPaste' && e.dataTransfer ? e.dataTransfer.getData('text/html') : ''); dirty(); });
   ed.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { const pre = inside('pre'); if (pre && atEnd(pre) && /(^|\n)[ \t]*$/.test(textAround(pre)[0])) { e.preventDefault(); trimEnd(pre); exitAfter(pre); dirty(); return; } }
     if (e.key === 'Tab') { e.preventDefault(); if (inside('li') && !inside('pre')) document.execCommand(e.shiftKey ? 'outdent' : 'indent'); else document.execCommand('insertText', false, '    '); }
     if ((e.ctrlKey || e.metaKey) && e.key === 's') { e.preventDefault(); commit(); toast('Salvo'); } });
@@ -893,15 +893,75 @@ const textAround = el => { const s = getSelection(); if (!s.rangeCount) return [
 const atEnd = el => !textAround(el)[1].replace(/[\n ]+$/, '').length;
 const trimEnd = el => { const junk = n => n && (n.nodeName === 'BR' || (n.nodeType === 3 && !n.textContent.replace(/[\n \t]/g, ''))); while (el.childNodes.length > 1 && junk(el.lastChild)) el.lastChild.remove(); const l = el.lastChild; if (l && l.nodeType === 3) l.textContent = l.textContent.replace(/\n+$/, ''); };
 const exitAfter = el => { let n = el.nextElementSibling; if (!n || n.tagName !== 'P' || n.textContent.trim()) { n = document.createElement('p'); n.innerHTML = '<br>'; el.after(n); } const r = document.createRange(); r.setStart(n, 0); r.collapse(true); const s = getSelection(); s.removeAllRanges(); s.addRange(r); };
-const pasteText = (ed, t) => {
+/* 🎨 Estilo ao colar: o texto colado fica com o estilo de onde você cola (negrito, itálico, cor...)
+   ou, se vier de outro lugar já com estilo, mantém o estilo de lá */
+const INL = /^(B|STRONG|I|EM|U|S|STRIKE|DEL|SPAN|FONT|MARK)$/;
+function caretStyle(ed) {
+  const s = getSelection(); if (!s.rangeCount) return []; let n = s.anchorNode; let blk = n; while (blk && blk.parentNode !== ed) blk = blk.parentNode;
+  if (!blk || blk === ed) return [];
+  // linha vazia: usa o estilo do fim da linha de cima
+  if (!blk.textContent.trim()) { let pv = blk.previousElementSibling; if (!pv || !/^(P|DIV|H1|H2|BLOCKQUOTE)$/.test(pv.tagName) || !pv.textContent.trim()) return []; const w = document.createTreeWalker(pv, NodeFilter.SHOW_TEXT); let lt = null; while (w.nextNode()) if (w.currentNode.textContent.trim()) lt = w.currentNode; if (!lt) return []; n = lt; blk = pv; }
+  const chain = []; for (let x = n.nodeType === 3 ? n.parentNode : n; x && x !== blk && x !== ed; x = x.parentNode) if (INL.test(x.tagName)) chain.unshift(x.cloneNode(false));
+  return chain;
+}
+const wrapStyle = (chain, kids) => { if (!chain.length) return kids; let top = null, inner = null; for (const c of chain) { const k = c.cloneNode(false); if (inner) inner.appendChild(k); else top = k; inner = k; } kids.forEach(k => inner.appendChild(k)); return [top]; };
+const rgbOf = v => { const m = /rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)(?:[,\s/]+([\d.]+))?/.exec(v || ''); return m ? [+m[1], +m[2], +m[3], m[4] == null ? 1 : +m[4]] : null; };
+const colorful = v => { const c = rgbOf(v); if (!c) return /^#|^[a-z]+$/i.test(v || '') && !/^(inherit|initial|transparent|currentcolor|black|white|gr[ae]y|unset)$/i.test(v); if (c[3] < 0.15) return false; return Math.max(c[0], c[1], c[2]) - Math.min(c[0], c[1], c[2]) > 40; };
+function cleanHtml(html) {
+  const doc = new DOMParser().parseFromString(html, 'text/html'); doc.querySelectorAll('script,style,meta,link,title,head,svg,img,button,input,textarea,select').forEach(x => x.remove());
+  const out = []; let cur = null, styled = false;
+  const flush = () => { if (cur && cur.textContent.trim()) out.push(cur); cur = null; };
+  const need = () => { if (!cur) cur = document.createElement('p'); return cur; };
+  const BLK = /^(P|DIV|LI|TR|BLOCKQUOTE|PRE|SECTION|ARTICLE|HEADER|FOOTER|MAIN|ASIDE|NAV|UL|OL|TABLE|TBODY|THEAD|H[1-6]|DT|DD|FIGURE)$/;
+  // into = null quer dizer "a linha atual" (que muda quando aparece um bloco)
+  const inl = (node, into) => {
+    const T = () => into || need();
+    for (const c of node.childNodes) {
+      if (c.nodeType === 3) { const t = c.textContent.replace(/[\n\r\t ]+/g, ' '); if (t && (t.trim() || into || cur)) T().appendChild(document.createTextNode(t)); continue; }
+      if (c.nodeType !== 1) continue; const tg = c.tagName;
+      if (tg === 'BR') { if (!into) flush(); else into.appendChild(document.createTextNode(' ')); continue; }
+      if (BLK.test(tg)) {
+        if (into) { inl(c, into); into.appendChild(document.createTextNode(' ')); continue; }
+        flush();
+        if (tg === 'PRE') { c.textContent.split('\n').forEach(l => { if (l.trim()) { const p = document.createElement('p'); p.textContent = keepIndent(l); out.push(p); } }); continue; }
+        if (/^H[1-6]$/.test(tg)) { cur = document.createElement(+tg[1] <= 1 ? 'h1' : 'h2'); styled = true; }
+        inl(c, null); flush(); continue; }
+      if (tg === 'TD' || tg === 'TH') { inl(c, into); T().appendChild(document.createTextNode('  ')); continue; }
+      const st = c.style || {}; const w = [];
+      if (/^(B|STRONG)$/.test(tg) || +st.fontWeight >= 600 || st.fontWeight === 'bold') w.push('b');
+      if (/^(I|EM)$/.test(tg) || st.fontStyle === 'italic') w.push('i');
+      if (tg === 'U' || /underline/.test(st.textDecoration || st.textDecorationLine || '')) w.push('u');
+      if (/^(S|STRIKE|DEL)$/.test(tg) || /line-through/.test(st.textDecoration || st.textDecorationLine || '')) w.push('s');
+      const col = st.color || c.getAttribute('color'), bg = st.backgroundColor || (tg === 'MARK' ? 'rgba(250, 204, 21, 0.45)' : '');
+      let host = null, top = null; const add = el => { if (top) host.appendChild(el); else top = el; host = el; };
+      for (const t of w) add(document.createElement(t));
+      if (colorful(col) || colorful(bg)) { const sp = document.createElement('span'); if (colorful(col)) sp.style.color = col; if (colorful(bg)) sp.style.backgroundColor = bg; add(sp); }
+      if (tg === 'A' && /^https?:/i.test(c.getAttribute('href') || '')) { const a = document.createElement('a'); a.href = c.getAttribute('href'); add(a); }
+      if (top && c.textContent.trim() && !c.querySelector('p,div,li,h1,h2,h3,h4,h5,h6,tr,pre,br')) { styled = true; T().appendChild(top); inl(c, host); } else inl(c, into);
+    }
+  };
+  inl(doc.body, null); flush();
+  out.forEach(p => { p.normalize(); const f = p.firstChild; if (f && f.nodeType === 3) f.textContent = f.textContent.replace(/^ +/, ''); const l = p.lastChild; if (l && l.nodeType === 3) l.textContent = l.textContent.replace(/ +$/, ''); });
+  return styled ? out : null;
+}
+const pasteText = (ed, t, html) => {
   t = t.replace(/\r\n?/g, '\n').replace(/\u00a0/g, ' ');
   const s = getSelection(); if (!s.rangeCount || !ed.contains(s.anchorNode)) { ed.focus(); placeEnd(ed); }
   const r = s.getRangeAt(0); r.deleteContents();
   const pre = inside('pre');
-  if (pre || t.indexOf('\n') < 0) { const tn = document.createTextNode(t); r.insertNode(tn); r.setStartAfter(tn); r.collapse(true); s.removeAllRanges(); s.addRange(r); return; }
+  if (pre) { const tn = document.createTextNode(t); r.insertNode(tn); r.setStartAfter(tn); r.collapse(true); s.removeAllRanges(); s.addRange(r); return; }
+  if (t.indexOf('\n') < 0) { // uma linha só: entra no meio do texto, com o estilo de lá (ou o que veio junto)
+    let rich1 = null; try { rich1 = html && html.length < 400000 ? cleanHtml(html) : null; } catch (e) {}
+    let blk = r.startContainer; while (blk && blk.parentNode !== ed) blk = blk.parentNode; const empty = !blk || blk === ed || !blk.textContent.trim();
+    const kids = rich1 && rich1.length === 1 && !/^H/.test(rich1[0].tagName) ? (empty ? wrapStyle(caretStyle(ed), [...rich1[0].childNodes]) : [...rich1[0].childNodes]) : empty ? wrapStyle(caretStyle(ed), [document.createTextNode(t)]) : [document.createTextNode(t)];
+    const f = document.createDocumentFragment(); kids.forEach(k => f.appendChild(k)); const lastK = kids[kids.length - 1]; r.insertNode(f); r.setStartAfter(lastK); r.collapse(true); s.removeAllRanges(); s.addRange(r); return; }
   // colar = sempre texto comum. Só vira código quando você aperta o botão < >
-  const lines = t.split('\n'), frag = document.createDocumentFragment(); let last = null;
-  for (const ln of lines) { if (!ln.trim()) continue; const p = document.createElement('p'); p.textContent = keepIndent(ln); frag.appendChild(p); last = p; }
+  const frag = document.createDocumentFragment(); let last = null; let rich = null;
+  try { rich = html && html.length < 400000 ? cleanHtml(html) : null; } catch (e) { rich = null; }
+  const chain = caretStyle(ed);
+  if (rich && rich.length) rich.forEach(p => { if (p.tagName === 'P') { const ks = wrapStyle(chain, [...p.childNodes]); ks.forEach(k => p.appendChild(k)); } frag.appendChild(p); last = p; });
+  else {
+    for (const ln of t.split('\n')) { if (!ln.trim()) continue; const p = document.createElement('p'); wrapStyle(chain, [document.createTextNode(keepIndent(ln))]).forEach(k => p.appendChild(k)); frag.appendChild(p); last = p; } }
   if (!last) return;
   // split current block at caret and insert blocks in between
   let blk = r.startContainer; while (blk && blk.parentNode !== ed) blk = blk.parentNode;
