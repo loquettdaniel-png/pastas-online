@@ -347,6 +347,16 @@ const COVERS = [['', 'Nenhuma'], ['linear-gradient(135deg,var(--c),color-mix(in 
   ['linear-gradient(135deg,#14532d,#22c55e)', 'Floresta'], ['linear-gradient(135deg,#f59f00,#f97316,#e5484d)', 'Fogo']];
 const coverBg = it => it && it.cover && COVERS[it.cover] ? COVERS[it.cover][0] : '';
 const DAY = 864e5;
+/* 📁 Backup automático: uma vez por dia, no primeiro toque no app, guarda um arquivo na pasta Downloads do celular.
+   Fica fora do navegador, então se limpar os dados do Chrome ou trocar de celular, dá para restaurar. */
+let autoBusy = false;
+async function autoBackup() {
+  if (S.set.autoDl === false || autoBusy) return; const day = dayKey(); if (S.set.autoDlDay === day) return;
+  const last = S.set.autoDlAt || 0; if (!all().some(x => (x.updated || 0) > last)) { S.set.autoDlDay = day; save(); return; }
+  if (needsSealing()) return; autoBusy = true;
+  try { const json = await backupJSON(); download(backupName(), json, 'application/json'); S.set.autoDlDay = day; S.set.autoDlAt = Date.now(); S.set.lastBackup = Date.now(); save(); toast('Backup automático guardado em Downloads ✅'); } catch (e) {} autoBusy = false;
+}
+addEventListener('pointerdown', () => { setTimeout(autoBackup, 400); }, true);
 async function backupJSON() { await persist(); const d = await serialize(), photos = {}; for (const x of Object.values(d.items)) if (x.type === 'photo' && idb.db) { const r = await ph.get(x.id).catch(() => null); if (r) photos[x.id] = r; } return JSON.stringify({ app: 'pastas-online', v: 3, saved: Date.now(), items: d.items, set: S.set, photos }); }
 const backupName = () => `pastas-online-backup-${new Date().toISOString().slice(0, 10)}.json`;
 // antes do backup, conteúdo antigo de pasta com senha que ainda não foi protegido precisa da senha
@@ -1186,7 +1196,7 @@ function settings() {
     <span class="lbl">Cor principal</span><div class="swatches">${ACCENTS.map(c => `<button class="sw" style="--c:${c}" data-acc="${c}" aria-pressed="${c === S.set.acc}"></button>`).join('')}</div>
     <span class="lbl">Tamanho da letra dos documentos</span><div class="seg" data-g="fs">${[['p', 'P', 13], ['m', 'M', 16], ['g', 'G', 19], ['gg', 'GG', 22]].map(([k, l, z]) => `<button data-v="${k}" aria-pressed="${(S.set.fs || 'm') === k}"><span style="font-family:var(--txt);font-size:${z}px">Aa</span> <small>${l}</small></button>`).join('')}</div>
     <span class="lbl">Ordenar por</span><div class="seg" data-g="sort">${[['nome', 'Nome (A–Z)'], ['recentes', 'Mais recentes']].map(([k, l]) => `<button data-v="${k}" aria-pressed="${S.set.sort === k}">${l}</button>`).join('')}</div>
-    <span class="lbl">Backup e outros aparelhos</span><div class="acts">${act('drive', '☁️', 'Salvar no Google Drive', 'Escolha “Drive” na lista que abrir')}${act('backup', '💾', 'Baixar backup', 'Guarda um arquivo no celular')}${act('snaps', '🛟', 'Cópias automáticas', 'Uma por dia, guardada no celular')}${act('restore', '📥', 'Restaurar ou juntar backup', 'Também serve para passar para outro aparelho')}${act('bkrem', '🔔', 'Lembrar de fazer backup', S.set.bkRemind === false ? 'Desligado' : 'Ligado: aviso depois de 7 dias')}${act('trash', '🧺', 'Lixeira', plural(all().filter(x => x.trashed).length, 'item', 'itens'))}</div>
+    <span class="lbl">Backup e outros aparelhos</span><div class="acts">${act('drive', '☁️', 'Salvar no Google Drive', 'Escolha “Drive” na lista que abrir')}${act('autodl', '📁', 'Backup automático', S.set.autoDl === false ? 'Desligado' : 'Ligado: 1 arquivo por dia na pasta Downloads')}${act('backup', '💾', 'Baixar backup', 'Guarda um arquivo no celular')}${act('snaps', '🛟', 'Cópias automáticas', 'Uma por dia, guardada no celular')}${act('restore', '📥', 'Restaurar ou juntar backup', 'Também serve para passar para outro aparelho')}${act('bkrem', '🔔', 'Lembrar de fazer backup', S.set.bkRemind === false ? 'Desligado' : 'Ligado: aviso depois de 7 dias')}${act('trash', '🧺', 'Lixeira', plural(all().filter(x => x.trashed).length, 'item', 'itens'))}</div>
     <p class="sub" style="margin-top:12px">${plural(notes, 'documento', 'documentos')} · ${(size / 1024).toFixed(size > 10240 ? 0 : 1)} KB · ${S.set.lastBackup ? 'último backup ' + ago(S.set.lastBackup) : 'nenhum backup ainda'}</p>
     <p class="foot" style="margin-top:8px">Pastas Online · Criado por Daniel Loquetti</p><input type="file" accept=".json,application/json" hidden>`, (sh, close) => {
     sh.addEventListener('click', e => {
@@ -1196,6 +1206,7 @@ function settings() {
       const b = e.target.closest('[data-a]'); if (!b) return; const a = b.dataset.a;
       if (a === 'drive' || a === 'backup') { close(); doBackup(a); }
       if (a === 'restore') { noRelock = Date.now() + 120000; sh.querySelector('input[type=file]').click(); }
+      if (a === 'autodl') { S.set.autoDl = S.set.autoDl === false; save(); b.querySelector('small').textContent = S.set.autoDl ? 'Ligado: 1 arquivo por dia na pasta Downloads' : 'Desligado'; return; }
       if (a === 'bkrem') { S.set.bkRemind = S.set.bkRemind === false; save(); b.querySelector('small').textContent = S.set.bkRemind ? 'Ligado: aviso depois de 7 dias' : 'Desligado'; render(); }
       if (a === 'snaps') { close(); snapsMenu(); }
       if (a === 'trash') { close(); go('/lixeira'); } });
