@@ -812,7 +812,10 @@ function viewNote(n) {
   const fit = () => { ttl.style.height = 'auto'; ttl.style.height = ttl.scrollHeight + 'px'; }; fit();
   const meta = (saving) => { $('.m-ed').textContent = 'Editado ' + ago(n.updated); $('.m-w').textContent = plural(words(n.text || ''), 'palavra', 'palavras'); const s = $('.m-s'); s.textContent = saving ? 'Salvando…' : 'Salvo'; s.classList.toggle('ok', !saving); };
   meta(false);
-  const commit = () => { clearTimeout(edT); edT = null; if (!cur) return; cur.html = cleanHtml(ed); cur.text = toText(cur.html); cur.name = ttl.value.trim(); touch(cur); save(); meta(false); };
+  const commit = () => { clearTimeout(edT); edT = null; if (!cur) return; const nh = cleanHtml(ed); if (typeof nh !== 'string') return;
+    // guarda a versão anterior quando muito texto some de uma vez (dá para recuperar no menu ⋯)
+    if (cur.html && cur.html !== nh) { const was = toText(cur.html).length, now = toText(nh).length; if (was > 40 && now < was * 0.6) { cur.bak = (cur.bak || []).filter(b => b.html !== cur.html).concat({ html: cur.html, t: Date.now() }).slice(-5); } }
+    cur.html = nh; cur.text = toText(cur.html); cur.name = ttl.value.trim(); touch(cur); save(); meta(false); };
   const dirty = () => { meta(true); clearTimeout(edT); edT = setTimeout(commit, 700); };
   n._commit = commit;
   ttl.addEventListener('input', () => { fit(); dirty(); const b = $('#bar .bt'); if (b && b.textContent) b.textContent = ttl.value || 'Sem título'; });
@@ -907,7 +910,7 @@ function caretStyle(ed) {
 const wrapStyle = (chain, kids) => { if (!chain.length) return kids; let top = null, inner = null; for (const c of chain) { const k = c.cloneNode(false); if (inner) inner.appendChild(k); else top = k; inner = k; } kids.forEach(k => inner.appendChild(k)); return [top]; };
 const rgbOf = v => { const m = /rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)(?:[,\s/]+([\d.]+))?/.exec(v || ''); return m ? [+m[1], +m[2], +m[3], m[4] == null ? 1 : +m[4]] : null; };
 const colorful = v => { const c = rgbOf(v); if (!c) return /^#|^[a-z]+$/i.test(v || '') && !/^(inherit|initial|transparent|currentcolor|black|white|gr[ae]y|unset)$/i.test(v); if (c[3] < 0.15) return false; return Math.max(c[0], c[1], c[2]) - Math.min(c[0], c[1], c[2]) > 40; };
-function cleanHtml(html) {
+function pasteHtml(html) {
   const doc = new DOMParser().parseFromString(html, 'text/html'); doc.querySelectorAll('script,style,meta,link,title,head,svg,img,button,input,textarea,select').forEach(x => x.remove());
   const out = []; let cur = null, styled = false;
   const flush = () => { if (cur && cur.textContent.trim()) out.push(cur); cur = null; };
@@ -951,13 +954,13 @@ const pasteText = (ed, t, html) => {
   const pre = inside('pre');
   if (pre) { const tn = document.createTextNode(t); r.insertNode(tn); r.setStartAfter(tn); r.collapse(true); s.removeAllRanges(); s.addRange(r); return; }
   if (t.indexOf('\n') < 0) { // uma linha só: entra no meio do texto, com o estilo de lá (ou o que veio junto)
-    let rich1 = null; try { rich1 = html && html.length < 400000 ? cleanHtml(html) : null; } catch (e) {}
+    let rich1 = null; try { rich1 = html && html.length < 400000 ? pasteHtml(html) : null; } catch (e) {}
     let blk = r.startContainer; while (blk && blk.parentNode !== ed) blk = blk.parentNode; const empty = !blk || blk === ed || !blk.textContent.trim();
     const kids = rich1 && rich1.length === 1 && !/^H/.test(rich1[0].tagName) ? (empty ? wrapStyle(caretStyle(ed), [...rich1[0].childNodes]) : [...rich1[0].childNodes]) : empty ? wrapStyle(caretStyle(ed), [document.createTextNode(t)]) : [document.createTextNode(t)];
     const f = document.createDocumentFragment(); kids.forEach(k => f.appendChild(k)); const lastK = kids[kids.length - 1]; r.insertNode(f); r.setStartAfter(lastK); r.collapse(true); s.removeAllRanges(); s.addRange(r); return; }
   // colar = sempre texto comum. Só vira código quando você aperta o botão < >
   const frag = document.createDocumentFragment(); let last = null; let rich = null;
-  try { rich = html && html.length < 400000 ? cleanHtml(html) : null; } catch (e) { rich = null; }
+  try { rich = html && html.length < 400000 ? pasteHtml(html) : null; } catch (e) { rich = null; }
   const chain = caretStyle(ed);
   if (rich && rich.length) rich.forEach(p => { if (p.tagName === 'P') { const ks = wrapStyle(chain, [...p.childNodes]); ks.forEach(k => p.appendChild(k)); } frag.appendChild(p); last = p; });
   else {
@@ -1085,7 +1088,7 @@ function itemMenu(id) {
   if (P) return photoMenu(it);
   sheet(`<div style="display:flex;gap:14px;align-items:center;margin:2px 4px 6px">${F ? fold(it, 48) : '<span class="dic"><i></i></span>'}<div style="min-width:0"><h3 style="margin:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(nm(it))}</h3><p class="sub" style="margin:2px 0 0">${F ? ctxt(c) : 'Editado ' + ago(it.updated) + ' · ' + plural(words(it.text || ''), 'palavra', 'palavras')}</p></div></div>
     <div class="acts">${act('open', F ? '📂' : '📄', 'Abrir')}${act('edit', '✏️', F ? 'Nome, cor e ícone' : 'Renomear')}${act('fav', '⭐', it.fav ? 'Tirar dos favoritos' : 'Favoritar')}${act('top', '📌', it.top ? 'Desafixar do topo' : 'Fixar no topo', 'Fica sempre em primeiro')}${F ? '' : act('rem', '⏰', it.rem ? 'Mudar lembrete' : 'Criar lembrete', it.rem ? fmtWhen(it.rem) : 'Te aviso no dia e hora')}${act('move', '📦', 'Mover para…', path(id).map(nm).join(' / ') || 'Início')}${act('dup', '📑', 'Fazer uma cópia')}
-    ${F ? '' : act('txt', '⬇️', 'Baixar como texto', 'Arquivo .txt') + (navigator.share ? act('share', '📤', 'Compartilhar') : '')}${act('del', '🗑️', 'Apagar', 'Vai para a lixeira', 'red')}</div>`, (sh, close) => {
+    ${!F && it.bak && it.bak.length ? act('bak', '⏪', 'Recuperar versão anterior', 'Guardada ' + ago(it.bak[it.bak.length - 1].t)) : ''}${F ? '' : act('txt', '⬇️', 'Baixar como texto', 'Arquivo .txt') + (navigator.share ? act('share', '📤', 'Compartilhar') : '')}${act('del', '🗑️', 'Apagar', 'Vai para a lixeira', 'red')}</div>`, (sh, close) => {
     sh.addEventListener('click', e => { const b = e.target.closest('[data-a]'); if (!b) return; const a = b.dataset.a; close();
       if (a === 'open') go((F ? '/f/' : '/n/') + id);
       else if (a === 'edit') withUnlock(id, () => F ? folderDialog(it) : renameNote(it));
@@ -1094,6 +1097,7 @@ function itemMenu(id) {
       else if (a === 'rem') remDialog(it);
       else if (a === 'move') withUnlock(id, () => moveDialog(it));
       else if (a === 'dup') withUnlock(id, () => { const cp = dup(it, it.parent); toast('Cópia criada'); render(); if (!F) go('/n/' + cp.id); });
+      else if (a === 'bak') withUnlock(id, () => { if (cur && cur.id === it.id) { cur._commit && cur._commit(); delete cur._commit; cur = null; } const b = it.bak.pop(); const now = it.html; it.html = b.html; it.text = toText(b.html); if (toText(now || '').trim()) it.bak.unshift({ html: now, t: Date.now() }); touch(it); save(); toast('Versão anterior de volta ✅'); go('/n/' + id); render(); });
       else if (a === 'txt') download(`${nm(it)}.txt`, `${nm(it)}\n\n${htmlToPlain(it.html)}`, 'text/plain');
       else if (a === 'share') navigator.share({ title: nm(it), text: `${nm(it)}\n\n${htmlToPlain(it.html)}` }).catch(() => {});
       else if (a === 'del') withUnlock(id, () => del(it)); }); });
