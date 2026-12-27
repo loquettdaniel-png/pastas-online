@@ -319,7 +319,7 @@ function restoreFrom(d) {
     sh.addEventListener('click', async e => { const b = e.target.closest('[data-a]'); if (!b) return; close(); await relockAll();
       const took = [];
       if (b.dataset.a === 'swap') { S.items = items; took.push(...Object.keys(items)); }
-      else { let add = 0, upd = 0; for (const [id, it] of Object.entries(items)) { const cur0 = S.items[id]; if (!cur0) { S.items[id] = it; add++; took.push(id); } else if ((it.updated || 0) > (cur0.updated || 0)) { S.items[id] = it; upd++; took.push(id); } } toast(`Juntei: ${add} novos, ${upd} atualizados`); }
+      else { let add = 0, upd = 0; for (const [id, it] of Object.entries(items)) { const cur0 = S.items[id]; if (!cur0) { S.items[id] = it; add++; took.push(id); } else if ((it.updated || 0) > (cur0.updated || 0) || (cur0.type === 'note' && it.type === 'note' && !cur0.enc && !it.enc && !toText(cur0.html || '').trim() && toText(it.html || '').trim())) { S.items[id] = it; upd++; took.push(id); } } toast(`Juntei: ${add} novos, ${upd} atualizados`); }
       if (d.photos && idb.db) for (const id of took) { const r = d.photos[id]; if (okRec(r) && S.items[id] && S.items[id].type === 'photo') { await ph.put(id, r.s ? { s: r.s, iv: r.iv, d: r.d } : { d: r.d }); phCache.delete(id); } }
       for (const x of all()) if (x.enc) wipe(x); if (d.set) S.set = Object.assign(S.set, d.set, { lastBackup: S.set.lastBackup }); S.seeded = true; await persist(); applyTheme(); go('/'); render(); if (b.dataset.a === 'swap') toast('Backup restaurado ✅'); }); });
 }
