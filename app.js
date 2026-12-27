@@ -558,6 +558,19 @@ function codeify(root) {
    A cor aparece na hora em que você digita, e fecha ( ) [ ] { } " " sozinho. */
 const PAIRS = { '(': ')', '[': ']', '{': '}', '"': '"', "'": "'", '`': '`' };
 function paintCode(p, v) { const l = p.dataset.fix || langOf(v); p.dataset.lang = l; p.innerHTML = (HL[l](v) || '') + (v === '' || /\n$/.test(v) ? '\u200b' : ''); return l; }
+// várias linhas selecionadas + botão < > = um bloco de código com todas elas
+function manyToCode(ed) {
+  const s = getSelection(); if (!s.rangeCount || s.isCollapsed) return false; const r = s.getRangeAt(0);
+  const top = n => { while (n && n.parentNode !== ed) n = n.parentNode; return n; };
+  const a = top(r.startContainer), b = top(r.endContainer); if (!a || !b || a === b) return false;
+  const run = []; for (let n = a; n; n = n.nextElementSibling) { run.push(n); if (n === b) break; }
+  if (run.some(n => /^(TABLE|PRE|HR)$/.test(n.tagName) || (n.querySelector && n.querySelector('img,table')))) { toast('Selecione só linhas de texto'); return true; }
+  const lines = []; run.forEach(n => { if (/^(UL|OL)$/.test(n.tagName)) n.querySelectorAll('li').forEach(li => lines.push(li.textContent)); else { const c = n.cloneNode(true); c.querySelectorAll('br').forEach(x => x.replaceWith('\n')); lines.push(c.textContent); } });
+  const pre = document.createElement('pre'); pre.textContent = lines.join('\n').replace(/\u00a0/g, ' ').replace(/\n+$/, '');
+  a.before(pre); run.forEach(n => n.remove()); exitAfter(pre); return true;
+}
+// código volta a ser texto comum (uma linha por parágrafo)
+function codeToText(p) { const ls = preText(p).replace(/\s+$/, '').split('\n'); const ps = ls.filter(l => l.trim()).map(l => { const x = document.createElement('p'); x.textContent = keepIndent(l); return x; }); if (!ps.length) { const x = document.createElement('p'); x.innerHTML = '<br>'; ps.push(x); } p.replaceWith(...ps); return ps; }
 function exitCode(ed, p) { const ta = document.activeElement; if (ta && ta.classList.contains('cta')) ta.blur(); ed.focus({ preventScroll: true }); exitAfter(p); const s = getSelection(); const n = s.anchorNode && (s.anchorNode.nodeType === 1 ? s.anchorNode : s.anchorNode.parentNode); n && n.scrollIntoView && n.scrollIntoView({ block: 'nearest' }); }
 function codeUI(ed, onChange) {
   const note = ed.parentNode; let layer = note.querySelector('.codeui'); if (layer) layer.remove(); layer = document.createElement('div'); layer.className = 'codeui'; note.appendChild(layer);
@@ -574,7 +587,7 @@ function codeUI(ed, onChange) {
     const ta = document.createElement('textarea'); ta.className = 'cta'; ta.spellcheck = false; ta.setAttribute('autocapitalize', 'off'); ta.setAttribute('autocomplete', 'off'); ta.setAttribute('autocorrect', 'off'); ta.setAttribute('aria-label', 'Código');
     ta.value = preText(p);
     const bar = document.createElement('div'); bar.className = 'cbar';
-    bar.innerHTML = '<button class="clang" data-a="lg" aria-label="Trocar linguagem"></button><span class="sp"></span><button data-a="run">▶ Rodar</button><button data-a="copy" class="cdel" aria-label="Copiar código">📋</button><button data-a="del" class="cdel" aria-label="Apagar este código">🗑️</button>';
+    bar.innerHTML = '<button class="clang" data-a="lg" aria-label="Trocar linguagem"></button><span class="sp"></span><button data-a="run">▶ Rodar</button><button data-a="txt" class="cdel ctxt" aria-label="Virar texto comum">Aa</button><button data-a="copy" class="cdel" aria-label="Copiar código">📋</button><button data-a="del" class="cdel" aria-label="Apagar este código">🗑️</button>';
     const w = { ta, bar, lg: bar.querySelector('.clang'), run: bar.querySelector('[data-a=run]') }; ta._pre = p;
     layer.append(ta, bar);
     const ins = t => { if (!document.execCommand('insertText', false, t)) { const a = ta.selectionStart; ta.setRangeText(t, a, ta.selectionEnd, 'end'); ta.dispatchEvent(new Event('input')); } };
@@ -612,6 +625,7 @@ function codeUI(ed, onChange) {
       if (k === 'copy') copyText(ta.value.replace(/\s+$/, '')).then(() => toast('Código copiado ✅'));
       if (k === 'run') runCode(p);
       if (k === 'lg') langMenu(p, () => { paintCode(p, ta.value); upd(); changed(); });
+      if (k === 'txt') { const ps = codeToText(p); upd(); changed(); toast('Virou texto comum', () => { ps[0].before(p); ps.forEach(x => x.remove()); upd(); changed(); }); }
       if (k === 'del') { const par = p.parentNode, nx = p.nextSibling; p.remove(); upd(); changed();
         toast('Código apagado', () => { par.insertBefore(p, nx && nx.parentNode === par ? nx : null); upd(); changed(); }); }
     });
@@ -820,6 +834,7 @@ function viewNote(n) {
   tl.addEventListener('click', e => { const tt = e.target.closest('[data-tt]'); if (tt) { tableOp(tt.dataset.tt); state(); return; } const b = e.target.closest('.tb'); if (!b) return; const t = b.dataset.t, ae = document.activeElement;
     if (ae && ae.classList.contains('cta')) { if (/^(undo|redo)$/.test(t)) { document.execCommand(t); return; } exitCode(ed, ae._pre); if (t === 'code') { state(); return; } }
     else if (document.activeElement !== ed) { ed.focus(); placeEnd(ed); }
+    if (t === 'code' && !inside('pre') && manyToCode(ed)) { dirty(); state(); return; }
     if (t === 'code') { const blk = inside('pre'); if (!blk) { fmt('code'); unwrap(ed); const np = inside('pre'); if (np) { const txt = preText(np).replace(/\n$/, ''); np.textContent = txt; cui.focus(np); } } dirty(); state(); return; }
     fmt(t); unwrap(ed); dirty(); state(); cui(); });
   const io = new IntersectionObserver(([e]) => { const t = $('#bar .bt'); if (t) t.textContent = e.isIntersecting ? '' : (ttl.value || 'Sem título'); }); io.observe(ttl);
@@ -884,14 +899,10 @@ const pasteText = (ed, t) => {
   const r = s.getRangeAt(0); r.deleteContents();
   const pre = inside('pre');
   if (pre || t.indexOf('\n') < 0) { const tn = document.createTextNode(t); r.insertNode(tn); r.setStartAfter(tn); r.collapse(true); s.removeAllRanges(); s.addRange(r); return; }
-  const lines = t.split('\n'), frag = document.createDocumentFragment(), frag0 = []; let code = null, last = null;
-  for (const ln of lines) {
-    if (/^(\t| {2,})\S/.test(ln) && ln.trim()) { if (!code) { code = document.createElement('pre'); frag.appendChild(code); frag0.push(code); } else code.appendChild(document.createElement('br')); code.appendChild(document.createTextNode(ln)); last = code; continue; }
-    code = null; if (!ln.trim()) continue;
-    const p = document.createElement('p'); p.textContent = ln; frag.appendChild(p); last = p;
-  }
+  // colar = sempre texto comum. Só vira código quando você aperta o botão < >
+  const lines = t.split('\n'), frag = document.createDocumentFragment(); let last = null;
+  for (const ln of lines) { if (!ln.trim()) continue; const p = document.createElement('p'); p.textContent = keepIndent(ln); frag.appendChild(p); last = p; }
   if (!last) return;
-  { const box = document.createElement('div'); box.appendChild(frag); codeify(box); frag0.length = 0; box.querySelectorAll('pre').forEach(x => { const ls = preText(x).replace(/\n+$/, '').split('\n'), m = Math.min(...ls.filter(l => l.trim()).map(l => l.match(/^[ \t]*/)[0].length)); if (m > 0 && m < 99) x.textContent = ls.map(l => l.slice(m)).join('\n'); frag0.push(x); }); last = box.lastElementChild; while (box.firstChild) frag.appendChild(box.firstChild); }
   // split current block at caret and insert blocks in between
   let blk = r.startContainer; while (blk && blk.parentNode !== ed) blk = blk.parentNode;
   if (blk && blk !== ed) { const r2 = document.createRange(); r2.setStart(r.startContainer, r.startOffset); r2.setEndAfter(blk); const after = r2.extractContents(); blk.after(frag); if (!blk.textContent.trim() && !blk.querySelector('img')) blk.remove(); const ab = after.firstElementChild; if (ab && ab.textContent.trim()) last.after(ab); }
@@ -899,6 +910,7 @@ const pasteText = (ed, t) => {
   const nr = document.createRange(); if (last.tagName === 'PRE') { exitAfter(last); } else { nr.selectNodeContents(last); nr.collapse(false); s.removeAllRanges(); s.addRange(nr); }
   last.scrollIntoView({ block: 'center' });
 };
+const keepIndent = ln => ln.replace(/^[ \t]+/, m => m.replace(/\t/g, '    ').replace(/ /g, '\u00a0'));
 const placeEnd = el => { const r = document.createRange(); r.selectNodeContents(el); r.collapse(false); const s = getSelection(); s.removeAllRanges(); s.addRange(r); };
 // linha que separa os assuntos: entra no lugar onde você está e o cursor já vai para baixo dela
 function insertLine() {

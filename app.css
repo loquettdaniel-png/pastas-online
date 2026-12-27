@@ -404,3 +404,4 @@ body.dragging [data-drop]{transition:transform .12s,box-shadow .12s}
 
 /* sinais juntos igual ao StudyCode: >= vira ≥, !== vira ≢ */
 .ed pre,.cta,.kb{font-variant-ligatures:normal;font-feature-settings:'calt' 1,'liga' 1}
+.cbar .ctxt{font-weight:800;font-size:14px}
