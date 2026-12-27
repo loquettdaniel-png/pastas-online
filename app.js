@@ -1207,5 +1207,9 @@ $('#fab').addEventListener('click', createMenu);
 /* ---------- início ---------- */
 try { document.execCommand('defaultParagraphSeparator', false, 'p'); } catch (e) {}
 load().then(() => { applyTheme(); render(); setTimeout(remCheck, 600); setTimeout(() => phGC().catch(() => {}), 4000); });
-if ('serviceWorker' in navigator) addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+if ('serviceWorker' in navigator) addEventListener('load', () => navigator.serviceWorker.register('sw.js').then(reg => {
+  // procura versão nova toda vez que você volta para o app, e troca sozinho (depois de salvar)
+  addEventListener('visibilitychange', () => { if (!document.hidden) reg.update().catch(() => {}); });
+}).catch(() => {}));
+if (navigator.serviceWorker) { let had = !!navigator.serviceWorker.controller; navigator.serviceWorker.addEventListener('controllerchange', () => { if (!had) { had = true; return; } if (cur && cur._commit) cur._commit(); persist().then(() => location.reload()); }); }
 })();
