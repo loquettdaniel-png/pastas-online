@@ -63,6 +63,29 @@ function addHtmlNotes() {
   if (old) { old.html = HTML1; old.text = toText(HTML1); touch(old); return; }
   mk('note', fold ? fold.id : null, { name: 'HTML: montando a página', html: HTML1, text: toText(HTML1), cz: 1 });
 }
+/* 📚 Resumos do StudyCode: cada aula que você termina lá chega aqui sozinha, na página do módulo */
+const SITE1 = ['site-oque', 'site-tags', 'site-listas', 'site-links', 'site-estrutura', 'site-proj1'];
+function takeInbox() {
+  let box; try { box = JSON.parse(localStorage.getItem('po-inbox') || '[]'); } catch (e) { box = []; } if (!box.length) return false;
+  S.set.sumDone = S.set.sumDone || Object.fromEntries(SITE1.map(x => ['site:' + x, 1])); S.set.sumNotes = S.set.sumNotes || {};
+  const keep = []; let changed = false;
+  for (const x of box.sort((a, b) => a.t - b.t)) {
+    if (!x || !x.id || typeof x.html !== 'string') continue;
+    if (S.set.sumDone[x.id]) { changed = true; continue; }
+    let fold = all().find(y => y.type === 'folder' && !y.trashed && !y.lock && !encLockOf(y) && /aprendizado\s*apps/i.test(y.name || ''));
+    if (!fold) fold = mk('folder', null, { name: 'Aprendizado apps', icon: '📚' });
+    const pname = x.course === 'site' ? x.mod : (x.courseName || '') + ' · ' + x.mod;
+    let n = I(S.set.sumNotes[x.modKey]); if (!n || n.trashed || encLockOf(n)) n = null;
+    if (!n) { n = mk('note', fold.id, { name: pname, html: '', text: '', cz: 1 }); S.set.sumNotes[x.modKey] = n.id; }
+    if (cur && cur.id === n.id) { keep.push(x); continue; } // a página está aberta: entra quando você sair dela
+    const safe = txt => { const d = document.createElement('div'); d.innerHTML = txt; d.querySelectorAll('*').forEach(el => { if (!/^(P|I|B|HR|H2|PRE|BR)$/.test(el.tagName)) el.replaceWith(...el.childNodes); else [...el.attributes].forEach(a => { if (!(el.tagName === 'PRE' && a.name === 'data-fix' && /^(py|js|html|css)$/.test(a.value))) el.removeAttribute(a.name); }); }); return d.innerHTML; };
+    const add = safe(x.html); const body = toText(n.html || '').trim() ? n.html + add : add.replace(/^<hr>/, '');
+    n.html = body; n.text = toText(body); touch(n); S.set.sumDone[x.id] = 1; changed = true;
+    toast('Resumo de “' + x.lesson + '” colocado em ' + nm(n) + ' ✅');
+  }
+  try { if (keep.length) localStorage.setItem('po-inbox', JSON.stringify(keep)); else localStorage.removeItem('po-inbox'); } catch (e) {}
+  if (changed) save(); return changed;
+}
 async function load() {
   try { await idb.open(); const v = await idb.get('S'); if (v && v.items) S = v; } catch (e) {}
   if (!Object.keys(S.items).length) { try { const v = JSON.parse(localStorage.getItem('pastas-online') || 'null'); if (v && v.items) S = v; } catch (e) {} }
@@ -71,6 +94,7 @@ async function load() {
   for (const x of Object.values(S.items)) if (x.enc) wipe(x);
   if (!S.seeded) seed();
   for (const x of Object.values(S.items)) if (x.bak) { x.hist = (x.hist || []).concat(x.bak).slice(-HMAX); delete x.bak; }
+  try { takeInbox(); } catch (e) {}
   if (!S.set.seedHtml1) { S.set.seedHtml1 = 1; try { addHtmlNotes(); } catch (e) {} save(); }
   try { navigator.storage && navigator.storage.persist && navigator.storage.persist(); } catch (e) {}
 }
@@ -313,7 +337,7 @@ function fireRem(x) {
     sh.querySelector('.ok').onclick = () => { close(); go('/n/' + x.id); };
     sh.querySelector('.snz').onclick = () => { x.rem = Date.now() + 600e3; save(); close(); remCheck(); toast('Te lembro daqui 10 minutos'); }; });
 }
-addEventListener('visibilitychange', () => { if (!document.hidden) remCheck(); });
+addEventListener('visibilitychange', () => { if (!document.hidden) { remCheck(); try { if (takeInbox() && !cur) render(); } catch (e) {} } });
 if (navigator.serviceWorker) navigator.serviceWorker.addEventListener('message', e => { if (e.data && e.data.open && I(e.data.open)) go('/n/' + e.data.open); });
 /* ---------- arrastar e soltar ---------- */
 let drag = null;
@@ -1089,7 +1113,7 @@ function state() {
 let stT = 0, lastPre = null; document.addEventListener('selectionchange', () => { if (!cur || stT) return; stT = requestAnimationFrame(() => { stT = 0; state(); const p = inside('pre'); if (lastPre && lastPre !== p && lastPre.isConnected) { paintPre(lastPre); dispatchEvent(new Event('resize')); } lastPre = p; }); });
 function leaveNote() {
   const t = $('#tools'); if (t) t.remove(); if (voiceOn) { voiceOn = false; recog && recog.stop(); }
-  if (!cur) return; const n = cur; if (n._commit) n._commit(); delete n._commit; cur = null;
+  if (!cur) return; const n = cur; if (n._commit) n._commit(); delete n._commit; cur = null; setTimeout(() => { try { if (takeInbox()) render(); } catch (e) {} }, 0);
   if (S.items[n.id] && !n._sealed && !n.enc && !n.name && !(n.text || '').trim() && !/<(pre|hr|li|img|table)/.test(n.html || '')) { delete S.items[n.id]; save(); }
 }
 addEventListener('visibilitychange', () => { if (document.hidden) { if (cur && cur._commit) cur._commit(); persist(); } });
