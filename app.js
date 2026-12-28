@@ -65,23 +65,35 @@ function addHtmlNotes() {
 }
 /* 📚 Resumos do StudyCode: cada aula que você termina lá chega aqui sozinha, na página do módulo */
 const SITE1 = ['site-oque', 'site-tags', 'site-listas', 'site-links', 'site-estrutura', 'site-proj1'];
+// todos os resumos entram no fim da página "Apps completos" (pasta Aprendizado apps)
+function sumTarget() {
+  const free = y => !y.trashed && !y.lock && !encLockOf(y);
+  let fold = all().find(y => y.type === 'folder' && free(y) && /aprendizado\s*apps/i.test(y.name || ''));
+  let n = fold ? all().find(y => y.type === 'note' && y.parent === fold.id && free(y) && /apps\s*completos/i.test(y.name || '')) : null;
+  if (!n) n = all().find(y => y.type === 'note' && free(y) && /apps\s*completos/i.test(y.name || ''));
+  if (!n) { if (!fold) fold = mk('folder', null, { name: 'Aprendizado apps', icon: '📚' }); n = mk('note', fold.id, { name: 'Apps completos', html: '', text: '', cz: 1 }); }
+  return n;
+}
+const safeSum = txt => { const d = document.createElement('div'); d.innerHTML = txt; d.querySelectorAll('*').forEach(el => { if (!/^(P|I|B|HR|H1|H2|PRE|BR)$/.test(el.tagName)) el.replaceWith(...el.childNodes); else [...el.attributes].forEach(a => { if (!(el.tagName === 'PRE' && a.name === 'data-fix' && /^(py|js|html|css)$/.test(a.value))) el.removeAttribute(a.name); }); }); return d.innerHTML; };
 function takeInbox() {
-  let box; try { box = JSON.parse(localStorage.getItem('po-inbox') || '[]'); } catch (e) { box = []; } if (!box.length) return false;
-  S.set.sumDone = S.set.sumDone || Object.fromEntries(SITE1.map(x => ['site:' + x, 1])); S.set.sumNotes = S.set.sumNotes || {};
-  const keep = []; let changed = false;
+  S.set.sumDone = S.set.sumDone || Object.fromEntries(SITE1.map(x => ['site:' + x, 1])); S.set.sumMods = S.set.sumMods || { 'site:0': 1 };
+  let changed = false;
+  // páginas separadas da versão anterior: o texto vai para o fim de Apps completos e elas vão para a lixeira
+  if (S.set.sumNotes) { const t = sumTarget(); if (cur && cur.id === t.id) return false;
+    for (const id of Object.values(S.set.sumNotes)) { const o = I(id); if (!o || o.trashed || o.id === t.id) continue; if (cur && cur.id === o.id) return false;
+      if (toText(o.html || '').trim()) { const head = '<hr><h1>' + esc(nm(o)) + '</h1>'; t.html = (t.html || '') + head + (o.html || '').replace(/^<hr>/, ''); t.text = toText(t.html); touch(t); }
+      o.trashed = Date.now(); changed = true; }
+    for (const k of Object.keys(S.set.sumNotes)) S.set.sumMods[k] = 1; delete S.set.sumNotes; }
+  let box; try { box = JSON.parse(localStorage.getItem('po-inbox') || '[]'); } catch (e) { box = []; } if (!box.length) { if (changed) save(); return changed; }
+  const keep = []; const t = sumTarget();
   for (const x of box.sort((a, b) => a.t - b.t)) {
     if (!x || !x.id || typeof x.html !== 'string') continue;
     if (S.set.sumDone[x.id]) { changed = true; continue; }
-    let fold = all().find(y => y.type === 'folder' && !y.trashed && !y.lock && !encLockOf(y) && /aprendizado\s*apps/i.test(y.name || ''));
-    if (!fold) fold = mk('folder', null, { name: 'Aprendizado apps', icon: '📚' });
-    const pname = x.course === 'site' ? x.mod : (x.courseName || '') + ' · ' + x.mod;
-    let n = I(S.set.sumNotes[x.modKey]); if (!n || n.trashed || encLockOf(n)) n = null;
-    if (!n) { n = mk('note', fold.id, { name: pname, html: '', text: '', cz: 1 }); S.set.sumNotes[x.modKey] = n.id; }
-    if (cur && cur.id === n.id) { keep.push(x); continue; } // a página está aberta: entra quando você sair dela
-    const safe = txt => { const d = document.createElement('div'); d.innerHTML = txt; d.querySelectorAll('*').forEach(el => { if (!/^(P|I|B|HR|H2|PRE|BR)$/.test(el.tagName)) el.replaceWith(...el.childNodes); else [...el.attributes].forEach(a => { if (!(el.tagName === 'PRE' && a.name === 'data-fix' && /^(py|js|html|css)$/.test(a.value))) el.removeAttribute(a.name); }); }); return d.innerHTML; };
-    const add = safe(x.html); const body = toText(n.html || '').trim() ? n.html + add : add.replace(/^<hr>/, '');
-    n.html = body; n.text = toText(body); touch(n); S.set.sumDone[x.id] = 1; changed = true;
-    toast('Resumo de “' + x.lesson + '” colocado em ' + nm(n) + ' ✅');
+    if (cur && cur.id === t.id) { keep.push(x); continue; } // a página está aberta: entra quando você sair dela
+    let add = safeSum(x.html);
+    if (!S.set.sumMods[x.modKey]) { S.set.sumMods[x.modKey] = 1; const mt = x.course === 'site' ? x.mod : (x.courseName || '') + ' · ' + x.mod; add = '<hr><h1>' + esc(mt) + '</h1>' + add.replace(/^<hr>/, ''); }
+    t.html = toText(t.html || '').trim() ? (t.html || '') + add : add.replace(/^<hr>/, ''); t.text = toText(t.html); touch(t); S.set.sumDone[x.id] = 1; changed = true;
+    toast('Resumo de “' + x.lesson + '” colocado no fim de ' + nm(t) + ' ✅');
   }
   try { if (keep.length) localStorage.setItem('po-inbox', JSON.stringify(keep)); else localStorage.removeItem('po-inbox'); } catch (e) {}
   if (changed) save(); return changed;
