@@ -640,9 +640,11 @@ function hlHtml(src) {
     const tag = mm[2].toLowerCase();
     if (mm[1] === '<' && (tag === 'script' || tag === 'style')) { const end = src.toLowerCase().indexOf('</' + tag, i); const body = src.slice(i, end < 0 ? src.length : end); o += tag === 'script' ? hlJs(body) : hlCss(body); i += body.length; re.lastIndex = i; } }
   return o + esc(src.slice(i)); }
-function hlZelt(src) { // usa as cores da própria Zelt, trocando para as classes deste app
-  if (!window.Zelt) return esc(src); const M = { tag: 't', part: 'k', at: 'a', kw: 'k', lit: 'n', num: 'n', str: 's', fn: 'f', id: 'f', com: 'c' };
-  return Zelt.hl(src).replace(/class="k-(\w+)"/g, (m, c) => M[c] ? `class="tk-${M[c]}"` : 'class="tk-p"'); }
+function hlZelt(src) { const Z = window.Zelt; if (!Z) return esc(src); const pl = s => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  return scan(src, /(\/\/[^\n]*)|("[^"\n]*"?)|(#[0-9a-fA-F]{3,8}\b|\d+(?:[.,]\d+)?%?)|([A-Za-zÀ-ÿ_][\wÀ-ÿ]*)/g, m => {
+    if (m[1]) return sp('c', m[1]); if (m[2]) return sp('s', m[2]); if (m[3]) return sp('n', m[3]);
+    const w = m[4], p = pl(w); if (Z.ELEM[p]) return sp('t', w); if (Z.PROPS.includes(p)) return sp('a', w); if (Z.KW.includes(p)) return sp('k', w);
+    if (Z.CORES[p] || Z.FONTES[p] || Z.ANIMS[p] || Z.TAMS[p] != null || Z.SOMBRAS[p]) return sp('n', w); return sp('f', w); }); }
 const HL = { py: hlPy, js: hlJs, css: hlCss, html: hlHtml, zelt: hlZelt };
 let pageHint = '';
 const hintOf = n => { const t = [...path(n.id), n].map(x => x.name || '').join(' ').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
@@ -650,7 +652,7 @@ const hintOf = n => { const t = [...path(n.id), n].map(x => x.name || '').join('
 const strongPy = t => /\b(def|elif|print|input|True|False|None)\b|^\s*(if|for|while|else|try|except)\b[^{\n]*:\s*$/m.test(t) && !/[{};]\s*$/m.test(t);
 const strongJs = t => /\b(const|let|var|function|console\.\w+|document\.|alert)\b|=>|===|[{};]\s*$/m.test(t);
 const langPick = pre => pre.dataset.fix || langOf(preText(pre));
-const isZelt = t => /^\s*(cab|est|prog|top|sec|rod|gra|frm|tab|pag|tit|sub|txt|bot|img|lnk|cx|lin|lst|cmp)\s*("|\{|#)/m.test(t) || (/^\s*[vc]\s+[A-Za-zÀ-ÿ_]\w*\s*=/m.test(t) && !/\b(const|let|var|function|def|print)\b/.test(t));
+const isZelt = t => /^\s*(pag|tit|sub|txt|bot|img|lnk|cx|lin|lst|cmp)\s*("|\{)/m.test(t) || (/^\s*[vc]\s+[A-Za-zÀ-ÿ_]\w*\s*=/m.test(t) && !/\b(const|let|var|function|def|print)\b/.test(t));
 function langOf(t) {
   if (pageHint === 'zelt' || isZelt(t)) return 'zelt';
   if (/^\s*(<!--|<!doctype|<\/?[a-z][\w-]*[\s>\/])/i.test(t)) return 'html';
@@ -1139,7 +1141,7 @@ const KEYS = {
   js: [['⇥', '    ', 0, 'Tab'], ['>=', ' >= ', 0, 'maior ou igual'], ['!==', ' !== ', 0, 'diferente?'], ['<=', ' <= ', 0, 'menor ou igual'], ['===', ' === ', 0, 'é igual?'], ['>', ' > ', 0, 'maior'], ['<', ' < ', 0, 'menor'], ['=', ' = ', 0, 'guardar'], ['( )', '()', 1], ['{ }', '{}', 1], ['[ ]', '[]', 1], ['" "', '""', 1], ['` `', '``', 1, 'crase'], ['${ }', '${}', 1, 'encaixar'], ['&&', ' && ', 0, 'E'], ['||', ' || ', 0, 'OU'], ['!', '!', 0, 'NÃO'], ['+', ' + '], ['-', ' - '], ['*', ' * ', 0, 'vezes'], ['/', ' / ', 0, 'dividir'], ['%', ' % ', 0, 'resto'], [';', ';'], ['.', '.'], [',', ', '], ['=>', ' => ', 0, 'seta'], ['//', '// ', 0, 'comentário'], ['log', 'console.log()', 1, 'mostrar']],
   py: [['⇥', '    ', 0, 'Tab'], ['>=', ' >= ', 0, 'maior ou igual'], ['!=', ' != ', 0, 'diferente?'], ['<=', ' <= ', 0, 'menor ou igual'], ['==', ' == ', 0, 'é igual?'], ['>', ' > ', 0, 'maior'], ['<', ' < ', 0, 'menor'], ['=', ' = ', 0, 'guardar'], ['( )', '()', 1], ['" "', '""', 1], ['f" "', 'f""', 1, 'f-string'], ['{ }', '{}', 1], ['[ ]', '[]', 1], [':', ':'], ['and', ' and ', 0, 'E'], ['or', ' or ', 0, 'OU'], ['not', 'not ', 0, 'NÃO'], ['+', ' + '], ['-', ' - '], ['*', ' * ', 0, 'vezes'], ['/', ' / ', 0, 'dividir'], ['//', ' // ', 0, 'divisão inteira'], ['%', ' % ', 0, 'resto'], ['**', ' ** ', 0, 'potência'], ['.', '.'], [',', ', '], ['#', '# ', 0, 'comentário'], ['print', 'print()', 1, 'mostrar']],
   html: [['⇥', '    ', 0, 'Tab'], ['< >', '<>', 1], ['</ >', '</>', 1, 'fechar'], ['" "', '""', 1], ['=', '='], ['/', '/'], ['{ }', '{}', 1], ['( )', '()', 1], [':', ': '], [';', ';'], ['.', '.'], ['#', '#']],
-  zelt: [['⇥', '    ', 0, 'Tab'], ['{ }', '{}', 1], ['" "', '""', 1], [';', '; '], ['#', '#'], ['.', '.', 0, 'classe'], ['[ ]', '[]', 1], ['=', ' = ', 0, 'guardar'], ['+', ' + '], ['-', ' - '], ['>', ' > ', 0, 'maior'], ['<', ' < ', 0, 'menor'], ['!=', ' != ', 0, 'diferente'], ['//', '// ', 0, 'comentário']],
+  zelt: [['⇥', '    ', 0, 'Tab'], ['{ }', '{}', 1], ['" "', '""', 1], [';', '; '], ['#', '#'], ['[ ]', '[]', 1], ['=', ' = ', 0, 'guardar'], ['+', ' + '], ['-', ' - '], ['>', ' > ', 0, 'maior'], ['<', ' < ', 0, 'menor'], ['!=', ' != ', 0, 'diferente'], ['//', '// ', 0, 'comentário']],
   css: [['⇥', '    ', 0, 'Tab'], ['{ }', '{}', 1], [':', ': '], [';', ';'], ['.', '.'], ['#', '#'], ['px', 'px'], ['%', '%'], ['( )', '()', 1], ['" "', '""', 1], [',', ', '], ['-', '-']]
 };
 function typeKey(ta, k) {
