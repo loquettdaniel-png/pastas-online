@@ -463,41 +463,30 @@
 
     // ---------- CSS ----------
     const has = k => used.has(k), siteMode = ['top', 'sec', 'rod'].some(has) || pages.length > 0;
-    // cores do site: tema escolhido, ou automático (claro, ou escuro se o fundo da página for escuro)
-    const firstHex = v => { const m = String(v || '').match(/#[0-9a-f]{3,8}\b/i); return m ? m[0] : null; };
-    const lum = h => { let x = h.slice(1); if (x.length < 6) x = x.split('').map(c => c + c).join(''); const [r, g, b] = [0, 2, 4].map(i => parseInt(x.slice(i, i + 2), 16) / 255); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
-    const bgHex = firstHex(page.st['background']), darkBg = !page.tema && bgHex && lum(bgHex) < 0.45;
-    const T = page.tema ? TEMAS[page.tema] : darkBg ? { ...TEMAS.escuro, fundo: bgHex } : { fundo: '#ffffff', texto: '#1f2937', cartao: '#ffffff', linha: '#e5e7eb' };
-    const accent = page.cor1 || '#6366f1';
-    const pageCss = [['margin', '0'], ['padding', siteMode ? '0' : '24px'], ['font-family', 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif'], ['line-height', '1.6'], ['background', 'var(--fundo)'], ['color', 'var(--texto)'], ...Object.entries(page.st)];
-    if (page.st['background'] && /gradient|url/.test(page.st['background'])) pageCss.push(['min-height', '100vh']);
+    const T = page.tema ? TEMAS[page.tema] : null; const accent = page.cor1 || (T ? '#8b5cf6' : null);
+    const pageCss = [['margin', '0'], ['padding', siteMode ? '0' : '20px'], ['font-family', 'system-ui, sans-serif'], ...(T ? [['background', 'var(--fundo)'], ['color', 'var(--texto)']] : []), ...Object.entries(page.st)];
+    if (page.st['background'] && /gradient|url/.test(page.st['background'])) pageCss.push(['min-height', '100vh'], ['box-sizing', 'border-box']);
     let fullCss = '';
-    fullCss += `:root {\n    --cor1: ${accent};\n    --cor2: ${page.cor2 || accent};\n    --fundo: ${T.fundo};\n    --texto: ${T.texto};\n    --cartao: ${T.cartao};\n    --linha: ${T.linha};\n}\n`;
     if (siteMode || has('men')) fullCss += `html {\n    scroll-behavior: smooth;\n}\n`;
-    fullCss += `* {\n    box-sizing: border-box;\n    transition: background-color 0.25s, color 0.25s, transform 0.25s, box-shadow 0.25s, opacity 0.25s, filter 0.25s;\n}\nbody {\n${cssOf(pageCss)}\n}\n`;
-    fullCss += `h1, h2 {\n    line-height: 1.2;\n    letter-spacing: -0.02em;\n    margin: 0 0 12px;\n}\nh1 {\n    font-size: 40px;\n    font-weight: 800;\n}\nh2 {\n    font-size: 28px;\n    font-weight: 700;\n}\np {\n    margin: 0 0 14px;\n}\na {\n    color: var(--cor1);\n    font-weight: 600;\n    text-underline-offset: 3px;\n}\nimg {\n    max-width: 100%;\n    border-radius: 12px;\n}\n`;
-    fullCss += `button {\n    font: inherit;\n    font-weight: 600;\n    border: 0;\n    padding: 12px 22px;\n    border-radius: 10px;\n    cursor: pointer;\n    background: var(--cor1);\n    color: white;\n    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.12);\n}\nbutton:hover {\n    filter: brightness(1.1);\n    transform: translateY(-1px);\n}\nbutton:active {\n    transform: scale(0.97);\n}\n`;
-    if (has('cmp') || has('are') || has('esc')) fullCss += `input, textarea, select {\n    font: inherit;\n    padding: 12px 14px;\n    border-radius: 10px;\n    border: 1px solid var(--linha);\n    background: var(--cartao);\n    color: var(--texto);\n    margin: 4px 0;\n}\ninput:focus, textarea:focus, select:focus {\n    outline: none;\n    border-color: var(--cor1);\n    box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.25);\n}\n`;
-    if (has('lst')) fullCss += `ul {\n    padding-left: 22px;\n}\nli {\n    margin: 6px 0;\n}\n`;
-    const card = `    background: var(--cartao);\n    padding: 20px;\n    border-radius: 16px;\n    border: 1px solid var(--linha);\n    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.08);\n`;
-    if (page.tema) fullCss += `.cx {\n${card}}\n.cx img {\n    width: 100%;\n    display: block;\n    margin-bottom: 12px;\n}\n`;
-    else if (grids.size) fullCss += `.grade > .cx {\n${card}}\n.grade > .cx img {\n    width: 100%;\n    display: block;\n    margin-bottom: 12px;\n}\n`;
-    if (has('top')) fullCss += `header {\n    display: flex;\n    align-items: center;\n    justify-content: space-between;\n    flex-wrap: wrap;\n    gap: 12px;\n    padding: 14px 24px;\n    position: sticky;\n    top: 0;\n    z-index: 10;\n    background: var(--cartao);\n    border-bottom: 1px solid var(--linha);\n    box-shadow: 0 2px 12px rgba(0, 0, 0, 0.06);\n}\nheader h1 {\n    margin: 0;\n    font-size: 22px;\n}\n`;
-    if (has('men')) fullCss += `nav {\n    display: flex;\n    gap: 20px;\n    flex-wrap: wrap;\n    align-items: center;\n}\nnav a {\n    color: inherit;\n    text-decoration: none;\n}\nnav a:hover {\n    color: var(--cor1);\n}\n`;
-    if (has('sec')) fullCss += `section {\n    max-width: 1000px;\n    margin: 0 auto;\n    padding: 48px 24px;\n${has('top') ? '    scroll-margin-top: 70px;\n' : ''}}\n`;
-    if (has('rod')) fullCss += `footer {\n    text-align: center;\n    padding: 28px;\n    opacity: 0.75;\n    border-top: 1px solid var(--linha);\n}\nfooter p {\n    margin: 0;\n}\n`;
+    if (accent || T) fullCss += `:root {\n${accent ? `    --cor1: ${accent};\n    --cor2: ${page.cor2 || accent};\n` : ''}${T ? `    --fundo: ${T.fundo};\n    --texto: ${T.texto};\n    --cartao: ${T.cartao};\n    --linha: ${T.linha};\n` : ''}}\n`;
+    fullCss += `body {\n${cssOf(pageCss)}\n}\nbutton {\n    font: inherit;\n    border: 0;\n    padding: 10px 18px;\n    border-radius: 8px;\n    cursor: pointer;\n}\ninput${has('are') ? ', textarea' : ''}${has('esc') ? ', select' : ''} {\n    font: inherit;\n    padding: 10px;\n    border-radius: 8px;\n    border: 1px solid #ccc;\n    margin: 4px 0;\n    box-sizing: border-box;\n}\nimg {\n    max-width: 100%;\n}\n* {\n    box-sizing: border-box;\n    transition: all 0.25s;\n}\n`;
+    if (accent) fullCss += `button {\n    background: var(--cor1);\n    color: white;\n    font-weight: 600;\n}\nbutton:hover {\n    filter: brightness(1.15);\n}\na {\n    color: var(--cor1);\n}\n`;
+    if (T) fullCss += `.cx {\n    background: var(--cartao);\n    padding: 18px;\n    border-radius: 16px;\n    box-shadow: 0 4px 18px rgba(0, 0, 0, 0.12);\n}\n.cx img {\n    width: 100%;\n    border-radius: 12px;\n    display: block;\n}\ninput, textarea, select {\n    background: var(--cartao);\n    color: var(--texto);\n    border: 1px solid var(--linha);\n}\n`;
+    if (has('top')) fullCss += `header {\n    display: flex;\n    align-items: center;\n    justify-content: space-between;\n    flex-wrap: wrap;\n    gap: 12px;\n    padding: 14px 24px;\n    position: sticky;\n    top: 0;\n    z-index: 10;\n${T ? '    background: var(--cartao);\n    border-bottom: 1px solid var(--linha);\n' : '    background: inherit;\n'}}\nheader h1 {\n    margin: 0;\n    font-size: 24px;\n}\n`;
+    if (has('men')) fullCss += `nav {\n    display: flex;\n    gap: 18px;\n    flex-wrap: wrap;\n    align-items: center;\n}\nnav a {\n    color: inherit;\n    text-decoration: none;\n    font-weight: 600;\n}\nnav a:hover {\n    color: var(--cor1, inherit);\n    opacity: 0.8;\n}\n`;
+    if (has('sec')) fullCss += `section {\n    max-width: 1000px;\n    margin: 0 auto;\n    padding: 40px 20px;\n${has('top') ? '    scroll-margin-top: 70px;\n' : ''}}\n`;
+    if (has('rod')) fullCss += `footer {\n    text-align: center;\n    padding: 24px;\n    opacity: 0.85;\n${T ? '    border-top: 1px solid var(--linha);\n' : ''}}\n`;
     if (has('lin')) fullCss += `.linha {\n    display: flex;\n    gap: 12px;\n    flex-wrap: wrap;\n    align-items: center;\n}\n`;
-    if (grids.size) { fullCss += `.grade {\n    display: grid;\n    gap: 20px;\n}\n`; [...grids].sort().forEach(n => { fullCss += `.grade-${n} {\n    grid-template-columns: repeat(${n}, 1fr);\n}\n`; }); }
-    if (has('vid')) fullCss += `.video {\n    width: 100%;\n    aspect-ratio: 16 / 9;\n    border: 0;\n    border-radius: 16px;\n    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.15);\n}\n`;
-    if (has('tab')) fullCss += `table {\n    width: 100%;\n    border-collapse: separate;\n    border-spacing: 0;\n    border: 1px solid var(--linha);\n    border-radius: 12px;\n    overflow: hidden;\n    margin: 8px 0 16px;\n}\nth, td {\n    padding: 12px 14px;\n    text-align: left;\n    border-bottom: 1px solid var(--linha);\n}\nth {\n    background: var(--cartao);\n    font-weight: 700;\n}\ntr:last-child td {\n    border-bottom: 0;\n}\ntr:nth-child(odd) td {\n    background: rgba(127, 127, 127, 0.06);\n}\n`;
+    if (grids.size) { fullCss += `.grade {\n    display: grid;\n    gap: 18px;\n}\n`; [...grids].sort().forEach(n => { fullCss += `.grade-${n} {\n    grid-template-columns: repeat(${n}, 1fr);\n}\n`; }); }
+    if (has('vid')) fullCss += `.video {\n    width: 100%;\n    aspect-ratio: 16 / 9;\n    border: 0;\n    border-radius: 14px;\n}\n`;
+    if (has('tab')) fullCss += `table {\n    border-collapse: collapse;\n    width: 100%;\n}\nth, td {\n    padding: 10px 12px;\n    border: 1px solid ${T ? 'var(--linha)' : '#ddd'};\n    text-align: left;\n}\nth {\n    font-weight: bold;\n${T ? '    background: var(--cartao);\n' : ''}}\n`;
     if (has('frm')) fullCss += `form {\n    display: flex;\n    flex-direction: column;\n    gap: 10px;\n    max-width: 460px;\n}\n`;
-    if (has('are')) fullCss += `textarea {\n    min-height: 110px;\n    resize: vertical;\n}\n`;
+    if (has('are')) fullCss += `textarea {\n    min-height: 100px;\n    resize: vertical;\n}\n`;
     if (page.cen) fullCss += `div {\n    margin-left: auto;\n    margin-right: auto;\n}\n.linha {\n    justify-content: center;\n}\n`;
-    fullCss += `@media (max-width: 700px) {\n    h1 {\n        font-size: 32px;\n    }\n    h2 {\n        font-size: 24px;\n    }\n${siteMode ? '' : '    body {\n        padding: 16px;\n    }\n'}}\n`;
     fullCss += css;
     usedAnims.forEach(a => { fullCss += `\n@keyframes ${a} {\n    ${ANIMS[a][0]}\n}\n`; });
     if (forms.some(f => !f.submit)) needMsg = true;
-    if (needMsg) fullCss += `\n.zelt-msg {\n    position: fixed;\n    left: 50%;\n    top: 20px;\n    transform: translateX(-50%);\n    background: #111827;\n    color: white;\n    padding: 14px 22px;\n    border-radius: 14px;\n    font-weight: 600;\n    box-shadow: 0 10px 30px rgba(0,0,0,0.4);\n    font-size: 18px;\n    z-index: 99;\n}\n`;
+    if (needMsg) fullCss += `\n.zelt-msg {\n    position: fixed;\n    left: 50%;\n    top: 20px;\n    transform: translateX(-50%);\n    background: #111827;\n    color: white;\n    padding: 14px 22px;\n    border-radius: 14px;\n    box-shadow: 0 10px 30px rgba(0,0,0,0.4);\n    font-size: 18px;\n    z-index: 99;\n}\n`;
     // no celular (tela pequena)
     const cel = [];
     if (grids.size) cel.push(`.grade {\n    grid-template-columns: 1fr;\n}`);
@@ -546,50 +535,21 @@
     });
   }
 
-  // arruma o código: uma coisa por linha, espaços certinhos e blocos separados
-  const CONT = new Set(['cab', 'est', 'prog', 'top', 'men', 'sec', 'rod', 'gra', 'frm', 'pag', 'cx', 'lin', 'lst', 'tab', 'esc', 'cel']);
+  // arruma o código: espaços certinhos em cada linha, de acordo com as chaves
   function arrumar(code) {
-    const Q = '"“”', root = [], stack = [root]; let buf = '', pend = false, i = 0; const n = code.length;
-    const cur = () => stack[stack.length - 1];
-    const norm = s => { let o = '', q = false, sp = false; for (const ch of s.trim()) { if (Q.includes(ch)) q = !q; if (!q && /\s/.test(ch)) { sp = true; continue; } if (sp) { o += ' '; sp = false; } o += ch; } return o; };
-    const add = nd => { if (pend && cur().length) cur().push({ blank: 1 }); pend = false; cur().push(nd); };
-    const flush = com => { if (buf.trim()) add({ h: norm(buf), c: com || null }); else if (com) add({ com }); buf = ''; };
-    while (i < n) {
-      const ch = code[i];
-      if (Q.includes(ch)) { let j = i + 1; while (j < n && !Q.includes(code[j]) && code[j] !== '\n') j++; const end = j < n && code[j] !== '\n' ? j + 1 : j; buf += code.slice(i, end); i = end; continue; }
-      if (ch === '/' && code[i + 1] === '/') { let j = code.indexOf('\n', i); if (j < 0) j = n; flush(code.slice(i, j).trim()); i = j; continue; }
-      if (ch === '\n') { flush(); i++; const j = code.indexOf('\n', i); if (j >= 0 && !code.slice(i, j).trim()) pend = true; continue; }
-      if (ch === ';') { flush(); i++; continue; }
-      if (ch === '{') { const nd = { h: norm(buf), b: [] }; buf = ''; add(nd); stack.push(nd.b); i++; continue; }
-      if (ch === '}') { flush(); pend = false; if (stack.length > 1) stack.pop(); i++; continue; }
-      buf += ch; i++;
+    let depth = 0, blank = 0; const out = [];
+    for (const raw of code.replace(/\r/g, '').split('\n')) {
+      const line = raw.trim();
+      if (!line) { if (++blank === 1 && out.length) out.push(''); continue; }
+      blank = 0;
+      const clean = line.replace(/"[^"]*"?/g, '""').replace(/\/\/.*$/, '');
+      const opens = (clean.match(/\{/g) || []).length, closes = (clean.match(/\}/g) || []).length;
+      const lead = (clean.match(/^\}+/) || [''])[0].length;
+      out.push('    '.repeat(Math.max(0, depth - lead)) + line);
+      depth = Math.max(0, depth + opens - closes);
     }
-    flush();
-    const first = h => plain((h.match(/^[A-Za-zÀ-ÿ_]\w*/) || [''])[0]);
-    function out(list, d) {
-      const pad = '    '.repeat(d), lines = []; let prevBlock = false, prevCom = false;
-      for (const nd of list) {
-        if (nd.blank) { if (lines.length && lines[lines.length - 1] !== '') lines.push(''); continue; }
-        const senao = nd.b && /^sen[aã]o\b/i.test(nd.h) && lines.length && /\}$/.test(lines[lines.length - 1]);
-        // no nível de fora, deixa uma linha em branco entre os blocos
-        if (d === 0 && lines.length && lines[lines.length - 1] !== '' && !senao && (prevBlock || (nd.b && !prevCom))) lines.push('');
-        let text;
-        if (nd.com) text = [pad + nd.com];
-        else if (!nd.b) text = [pad + nd.h + (nd.c ? '  ' + nd.c : '')];
-        else {
-          const kids = nd.b.filter(x => !x.blank), head = nd.h ? nd.h + ' {' : '{';
-          const one = kids.length === 1 && !kids[0].b && !kids[0].com && !kids[0].c && !CONT.has(first(nd.h)) && (pad + head + kids[0].h).length <= 60;
-          if (!kids.length) text = [pad + head + ' }'];
-          else if (one) text = [pad + head + ' ' + kids[0].h + ' }' + (nd.c ? '  ' + nd.c : '')];
-          else text = [pad + head + (nd.c ? '  ' + nd.c : ''), ...out(nd.b, d + 1), pad + '}'];
-        }
-        if (senao) { const last = lines.pop(); text[0] = last + ' ' + text[0].trimStart(); }
-        lines.push(...text); prevBlock = !!nd.b; prevCom = !!nd.com;
-      }
-      while (lines.length && lines[lines.length - 1] === '') lines.pop();
-      return lines;
-    }
-    return out(root, 0).join('\n') + '\n';
+    while (out.length && !out[out.length - 1]) out.pop();
+    return out.join('\n') + '\n';
   }
 
   window.Zelt = { compile, hl, arrumar, CORES, ANIMS, FONTES, ELEM, PROPS, KW, TAMS, SOMBRAS, CABW, TEMAS, TIPOS };
