@@ -74,8 +74,9 @@ function sumTarget() {
   if (!n) { if (!fold) fold = mk('folder', null, { name: 'Aprendizado apps', icon: '📚' }); n = mk('note', fold.id, { name: 'Apps completos', html: '', text: '', cz: 1 }); }
   return n;
 }
-const safeSum = txt => { const d = document.createElement('div'); d.innerHTML = txt; d.querySelectorAll('*').forEach(el => { if (!/^(P|I|B|HR|H1|H2|PRE|BR)$/.test(el.tagName)) el.replaceWith(...el.childNodes); else [...el.attributes].forEach(a => { if (!(el.tagName === 'PRE' && a.name === 'data-fix' && /^(py|js|html|css)$/.test(a.value))) el.removeAttribute(a.name); }); }); return d.innerHTML; };
-function takeInbox() {
+const safeSum = txt => { const d = document.createElement('div'); d.innerHTML = txt; d.querySelectorAll('*').forEach(el => { if (!/^(P|I|B|HR|H1|H2|PRE|BR)$/.test(el.tagName)) el.replaceWith(...el.childNodes); else [...el.attributes].forEach(a => { if (!(el.tagName === 'PRE' && a.name === 'data-fix' && /^(py|js|html|css|zelt)$/.test(a.value))) el.removeAttribute(a.name); }); }); return d.innerHTML; };
+function takeInbox(extra = []) {
+  takeInbox.kept = extra.map(x => x && x.id); // se parar antes, nada é apagado da caixa
   S.set.sumDone = S.set.sumDone || Object.fromEntries(SITE1.map(x => ['site:' + x, 1])); S.set.sumMods = S.set.sumMods || { 'site:0': 1 };
   let changed = false;
   // páginas separadas da versão anterior: o texto vai para o fim de Apps completos e elas vão para a lixeira
@@ -84,7 +85,8 @@ function takeInbox() {
       if (toText(o.html || '').trim()) { const head = '<hr><h1>' + esc(nm(o)) + '</h1>'; t.html = (t.html || '') + head + (o.html || '').replace(/^<hr>/, ''); t.text = toText(t.html); touch(t); }
       o.trashed = Date.now(); changed = true; }
     for (const k of Object.keys(S.set.sumNotes)) S.set.sumMods[k] = 1; delete S.set.sumNotes; }
-  let box; try { box = JSON.parse(localStorage.getItem('po-inbox') || '[]'); } catch (e) { box = []; } if (!box.length) { if (changed) save(); return changed; }
+  let box; try { box = JSON.parse(localStorage.getItem('po-inbox') || '[]'); } catch (e) { box = []; } const ids = new Set(box.map(x => x && x.id)); for (const x of extra) if (x && !ids.has(x.id)) { box.push(x); ids.add(x.id); }
+  takeInbox.kept = []; if (!box.length) { if (changed) save(); return changed; }
   const keep = []; const t = sumTarget();
   for (const x of box.sort((a, b) => a.t - b.t)) {
     if (!x || !x.id || typeof x.html !== 'string') continue;
@@ -95,8 +97,19 @@ function takeInbox() {
     t.html = toText(t.html || '').trim() ? (t.html || '') + add : add.replace(/^<hr>/, ''); t.text = toText(t.html); touch(t); S.set.sumDone[x.id] = 1; changed = true;
     toast('Resumo de “' + x.lesson + '” colocado no fim de ' + nm(t) + ' ✅');
   }
+  takeInbox.kept = keep.map(x => x.id);
   try { if (keep.length) localStorage.setItem('po-inbox', JSON.stringify(keep)); else localStorage.removeItem('po-inbox'); } catch (e) {}
   if (changed) save(); return changed;
+}
+// lê também a caixa do IndexedDB (o StudyCode guarda lá quando o localStorage está cheio)
+function inboxDB(mode, fn) { return new Promise(res => { try { const r = indexedDB.open('po-inbox', 1); r.onupgradeneeded = () => r.result.createObjectStore('box'); r.onsuccess = () => { const db = r.result; let out; const t = db.transaction('box', mode); out = fn(t.objectStore('box')); t.oncomplete = () => { db.close(); res(out && 'result' in out ? out.result : true); }; t.onerror = t.onabort = () => { db.close(); res(null); }; }; r.onerror = () => res(null); } catch (e) { res(null); } }); }
+let pulling = null;
+function pullInbox() {
+  if (pulling) return pulling;
+  pulling = inboxDB('readonly', o => o.getAll()).then(items => { items = Array.isArray(items) ? items : [];
+    const ch = takeInbox(items); const kept = new Set(takeInbox.kept || []); const gone = items.filter(x => x && !kept.has(x.id)).map(x => x.id);
+    return (gone.length ? inboxDB('readwrite', o => { gone.forEach(id => o.delete(id)); }) : Promise.resolve()).then(() => ch); }).catch(() => false).finally(() => { pulling = null; });
+  return pulling;
 }
 async function load() {
   try { await idb.open(); const v = await idb.get('S'); if (v && v.items) S = v; } catch (e) {}
@@ -106,7 +119,7 @@ async function load() {
   for (const x of Object.values(S.items)) if (x.enc) wipe(x);
   if (!S.seeded) seed();
   for (const x of Object.values(S.items)) if (x.bak) { x.hist = (x.hist || []).concat(x.bak).slice(-HMAX); delete x.bak; }
-  try { takeInbox(); } catch (e) {}
+  try { await pullInbox(); } catch (e) {}
   if (!S.set.seedHtml1) { S.set.seedHtml1 = 1; try { addHtmlNotes(); } catch (e) {} save(); }
   try { navigator.storage && navigator.storage.persist && navigator.storage.persist(); } catch (e) {}
 }
@@ -349,7 +362,7 @@ function fireRem(x) {
     sh.querySelector('.ok').onclick = () => { close(); go('/n/' + x.id); };
     sh.querySelector('.snz').onclick = () => { x.rem = Date.now() + 600e3; save(); close(); remCheck(); toast('Te lembro daqui 10 minutos'); }; });
 }
-addEventListener('visibilitychange', () => { if (!document.hidden) { remCheck(); try { if (takeInbox() && !cur) render(); } catch (e) {} } });
+addEventListener('visibilitychange', () => { if (!document.hidden) { remCheck(); pullInbox().then(c => { if (c && !cur) render(); }); } });
 if (navigator.serviceWorker) navigator.serviceWorker.addEventListener('message', e => { if (e.data && e.data.open && I(e.data.open)) go('/n/' + e.data.open); });
 /* ---------- arrastar e soltar ---------- */
 let drag = null;
@@ -573,7 +586,7 @@ const TOOLS = [['p', '<span style="font-family:var(--txt);font-size:17px">Aa</sp
   ['redo', '<svg viewBox="0 0 24 24" width="20" height="20"><path d="M15 7l5 5-5 5M20 12H9a5 5 0 0 0 0 10h2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>', 'Refazer']];
 
 /* ---------- código colorido ---------- */
-const LN = { py: 'Python', js: 'JavaScript', html: 'HTML', css: 'CSS' };
+const LN = { py: 'Python', js: 'JavaScript', html: 'HTML', css: 'CSS', zelt: 'Zelt' };
 const words2set = t => new Set(t.split(' '));
 const PYK = words2set('False None True and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield match case');
 const PYB = words2set('print input len range int str float bool list dict set tuple open type sum min max abs round sorted reversed enumerate zip map filter isinstance super self format help random math time');
@@ -605,14 +618,21 @@ function hlHtml(src) {
     const tag = mm[2].toLowerCase();
     if (mm[1] === '<' && (tag === 'script' || tag === 'style')) { const end = src.toLowerCase().indexOf('</' + tag, i); const body = src.slice(i, end < 0 ? src.length : end); o += tag === 'script' ? hlJs(body) : hlCss(body); i += body.length; re.lastIndex = i; } }
   return o + esc(src.slice(i)); }
-const HL = { py: hlPy, js: hlJs, css: hlCss, html: hlHtml };
+function hlZelt(src) { const Z = window.Zelt; if (!Z) return esc(src); const pl = s => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  return scan(src, /(\/\/[^\n]*)|("[^"\n]*"?)|(#[0-9a-fA-F]{3,8}\b|\d+(?:[.,]\d+)?%?)|([A-Za-zÀ-ÿ_][\wÀ-ÿ]*)/g, m => {
+    if (m[1]) return sp('c', m[1]); if (m[2]) return sp('s', m[2]); if (m[3]) return sp('n', m[3]);
+    const w = m[4], p = pl(w); if (Z.ELEM[p]) return sp('t', w); if (Z.PROPS.includes(p)) return sp('a', w); if (Z.KW.includes(p)) return sp('k', w);
+    if (Z.CORES[p] || Z.FONTES[p] || Z.ANIMS[p] || Z.TAMS[p] != null || Z.SOMBRAS[p]) return sp('n', w); return sp('f', w); }); }
+const HL = { py: hlPy, js: hlJs, css: hlCss, html: hlHtml, zelt: hlZelt };
 let pageHint = '';
 const hintOf = n => { const t = [...path(n.id), n].map(x => x.name || '').join(' ').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-  return /java\s*script|\bjs\b|node/.test(t) ? 'js' : /p[iy]th?on|\bpy\b/.test(t) ? 'py' : /\bhtml\b/.test(t) ? 'html' : /\bcss\b/.test(t) ? 'css' : ''; };
+  return /\bzelt\b/.test(t) ? 'zelt' : /java\s*script|\bjs\b|node/.test(t) ? 'js' : /p[iy]th?on|\bpy\b/.test(t) ? 'py' : /\bhtml\b/.test(t) ? 'html' : /\bcss\b/.test(t) ? 'css' : ''; };
 const strongPy = t => /\b(def|elif|print|input|True|False|None)\b|^\s*(if|for|while|else|try|except)\b[^{\n]*:\s*$/m.test(t) && !/[{};]\s*$/m.test(t);
 const strongJs = t => /\b(const|let|var|function|console\.\w+|document\.|alert)\b|=>|===|[{};]\s*$/m.test(t);
 const langPick = pre => pre.dataset.fix || langOf(preText(pre));
+const isZelt = t => /^\s*(pag|tit|sub|txt|bot|img|lnk|cx|lin|lst|cmp)\s*("|\{)/m.test(t) || (/^\s*[vc]\s+[A-Za-zÀ-ÿ_]\w*\s*=/m.test(t) && !/\b(const|let|var|function|def|print)\b/.test(t));
 function langOf(t) {
+  if (pageHint === 'zelt' || isZelt(t)) return 'zelt';
   if (/^\s*(<!--|<!doctype|<\/?[a-z][\w-]*[\s>\/])/i.test(t)) return 'html';
   if (pageHint === 'js' && !strongPy(t)) return 'js';
   if (pageHint === 'py' && !strongJs(t)) return 'py';
@@ -739,7 +759,7 @@ function cleanHtml(ed) {
 }
 function langMenu(pre, done) {
   const curL = pre.dataset.fix || '';
-  const opts = [['', '✨', 'Automático', 'Eu descubro sozinho pela página e pelo código'], ['js', '🟨', 'JavaScript', 'console.log, let, const, function…'], ['py', '🐍', 'Python', 'print, input, def, if…:'], ['html', '🌐', 'HTML', '<h1>, <p>, <button>…'], ['css', '🎨', 'CSS', 'cores e estilos']];
+  const opts = [['', '✨', 'Automático', 'Eu descubro sozinho pela página e pelo código'], ['js', '🟨', 'JavaScript', 'console.log, let, const, function…'], ['py', '🐍', 'Python', 'print, input, def, if…:'], ['html', '🌐', 'HTML', '<h1>, <p>, <button>…'], ['css', '🎨', 'CSS', 'cores e estilos'], ['zelt', '🔥', 'Zelt', 'tit, txt, bot, { cor azul }…']];
   sheet(`<h3>Linguagem deste código</h3><p class="sub">As cores e o ▶ Rodar mudam conforme a linguagem</p><div class="acts">${opts.map(([k, e, n, d]) => `<button class="act" data-l="${k}" aria-pressed="${k === curL}"><span class="ai">${e}</span><span>${n}${k === curL ? ' ✓' : ''}<small>${esc(d)}</small></span></button>`).join('')}</div>`, (sh, close) => {
     sh.addEventListener('click', e => { const b = e.target.closest('[data-l]'); if (!b) return; close(); if (b.dataset.l) pre.dataset.fix = b.dataset.l; else delete pre.dataset.fix; paintPre(pre); done(); toast('Agora é ' + (b.dataset.l ? LN[b.dataset.l] : 'automático')); }); });
 }
@@ -749,7 +769,9 @@ function runCode(pre) {
   if (pre.dataset.fix) lang = pre.dataset.fix;
   if (lang === 'py') return runPy(code);
   let doc = '<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">';
-  if (lang === 'html') doc += code;
+  if (lang === 'zelt') { const r = window.Zelt ? Zelt.compile(code) : { ok: false, error: { line: 0, t: 'A Zelt não carregou', x: 'Feche e abra o app de novo.' } };
+    if (r.ok) doc = r.html; else { const q = s => esc(String(s)).replace(/`([^`]+)`/g, '<b>$1</b>'); doc += `<style>body{font:16px/1.5 system-ui,sans-serif;margin:16px;color:#222}.b{background:#fee2e2;border:1px solid #fca5a5;border-radius:12px;padding:14px}</style><div class="b"><b>Erro na linha ${r.error.line}:</b> ${q(r.error.t)}<p>${q(r.error.x || '')}</p></div>`; } }
+  else if (lang === 'html') doc += code;
   else doc += `<style>body{font:15px/1.5 ui-monospace,Menlo,monospace;margin:12px;color:#222}.e{color:#d12}.w{color:#b60}.l{border-bottom:1px solid #eee;padding:3px 0;white-space:pre-wrap}</style><div id="o"></div><script>(()=>{const o=document.getElementById('o');const f=x=>typeof x==='object'&&x!==null?JSON.stringify(x):String(x);const w=c=>(...a)=>{const d=document.createElement('div');d.className='l '+c;d.textContent=a.map(f).join(' ');o.appendChild(d)};console.log=w('');console.info=w('');console.warn=w('w');console.error=w('e');addEventListener('error',e=>w('e')('Erro: '+e.message+(e.lineno?' (linha '+e.lineno+')':'')))})()<\/script><script>${code.replace(/<\/script/gi, '<\\/script')}<\/script>`;
   sheet(`<div class="runh"><h3>▶ ${LN[lang]}</h3><span class="sp"></span><button class="btn soft again">↻ De novo</button><button class="ib" data-close aria-label="Fechar">✕</button></div><iframe class="runf" sandbox="allow-scripts allow-modals allow-forms allow-popups"></iframe>`, sh => {
     sh.classList.add('tall'); const f = sh.querySelector('iframe'); const go = () => { f.srcdoc = doc + `<!--${Date.now()}-->`; }; go(); sh.querySelector('.again').onclick = go; });
@@ -1097,6 +1119,7 @@ const KEYS = {
   js: [['⇥', '    ', 0, 'Tab'], ['>=', ' >= ', 0, 'maior ou igual'], ['!==', ' !== ', 0, 'diferente?'], ['<=', ' <= ', 0, 'menor ou igual'], ['===', ' === ', 0, 'é igual?'], ['>', ' > ', 0, 'maior'], ['<', ' < ', 0, 'menor'], ['=', ' = ', 0, 'guardar'], ['( )', '()', 1], ['{ }', '{}', 1], ['[ ]', '[]', 1], ['" "', '""', 1], ['` `', '``', 1, 'crase'], ['${ }', '${}', 1, 'encaixar'], ['&&', ' && ', 0, 'E'], ['||', ' || ', 0, 'OU'], ['!', '!', 0, 'NÃO'], ['+', ' + '], ['-', ' - '], ['*', ' * ', 0, 'vezes'], ['/', ' / ', 0, 'dividir'], ['%', ' % ', 0, 'resto'], [';', ';'], ['.', '.'], [',', ', '], ['=>', ' => ', 0, 'seta'], ['//', '// ', 0, 'comentário'], ['log', 'console.log()', 1, 'mostrar']],
   py: [['⇥', '    ', 0, 'Tab'], ['>=', ' >= ', 0, 'maior ou igual'], ['!=', ' != ', 0, 'diferente?'], ['<=', ' <= ', 0, 'menor ou igual'], ['==', ' == ', 0, 'é igual?'], ['>', ' > ', 0, 'maior'], ['<', ' < ', 0, 'menor'], ['=', ' = ', 0, 'guardar'], ['( )', '()', 1], ['" "', '""', 1], ['f" "', 'f""', 1, 'f-string'], ['{ }', '{}', 1], ['[ ]', '[]', 1], [':', ':'], ['and', ' and ', 0, 'E'], ['or', ' or ', 0, 'OU'], ['not', 'not ', 0, 'NÃO'], ['+', ' + '], ['-', ' - '], ['*', ' * ', 0, 'vezes'], ['/', ' / ', 0, 'dividir'], ['//', ' // ', 0, 'divisão inteira'], ['%', ' % ', 0, 'resto'], ['**', ' ** ', 0, 'potência'], ['.', '.'], [',', ', '], ['#', '# ', 0, 'comentário'], ['print', 'print()', 1, 'mostrar']],
   html: [['⇥', '    ', 0, 'Tab'], ['< >', '<>', 1], ['</ >', '</>', 1, 'fechar'], ['" "', '""', 1], ['=', '='], ['/', '/'], ['{ }', '{}', 1], ['( )', '()', 1], [':', ': '], [';', ';'], ['.', '.'], ['#', '#']],
+  zelt: [['⇥', '    ', 0, 'Tab'], ['{ }', '{}', 1], ['" "', '""', 1], [';', '; '], ['#', '#'], ['[ ]', '[]', 1], ['=', ' = ', 0, 'guardar'], ['+', ' + '], ['-', ' - '], ['>', ' > ', 0, 'maior'], ['<', ' < ', 0, 'menor'], ['!=', ' != ', 0, 'diferente'], ['//', '// ', 0, 'comentário']],
   css: [['⇥', '    ', 0, 'Tab'], ['{ }', '{}', 1], [':', ': '], [';', ';'], ['.', '.'], ['#', '#'], ['px', 'px'], ['%', '%'], ['( )', '()', 1], ['" "', '""', 1], [',', ', '], ['-', '-']]
 };
 function typeKey(ta, k) {
@@ -1125,7 +1148,7 @@ function state() {
 let stT = 0, lastPre = null; document.addEventListener('selectionchange', () => { if (!cur || stT) return; stT = requestAnimationFrame(() => { stT = 0; state(); const p = inside('pre'); if (lastPre && lastPre !== p && lastPre.isConnected) { paintPre(lastPre); dispatchEvent(new Event('resize')); } lastPre = p; }); });
 function leaveNote() {
   const t = $('#tools'); if (t) t.remove(); if (voiceOn) { voiceOn = false; recog && recog.stop(); }
-  if (!cur) return; const n = cur; if (n._commit) n._commit(); delete n._commit; cur = null; setTimeout(() => { try { if (takeInbox()) render(); } catch (e) {} }, 0);
+  if (!cur) return; const n = cur; if (n._commit) n._commit(); delete n._commit; cur = null; setTimeout(() => { pullInbox().then(c => { if (c && !cur) render(); }); }, 0);
   if (S.items[n.id] && !n._sealed && !n.enc && !n.name && !(n.text || '').trim() && !/<(pre|hr|li|img|table)/.test(n.html || '')) { delete S.items[n.id]; save(); }
 }
 addEventListener('visibilitychange', () => { if (document.hidden) { if (cur && cur._commit) cur._commit(); persist(); } });
@@ -1259,7 +1282,7 @@ function sanitize(html) {
     if (c.tagName === 'IMG' && !/^data:image\/(png|jpe?g|webp|gif);base64,[a-z0-9+/=\s]+$/i.test(c.getAttribute('src') || '')) { c.remove(); return; }
     [...c.attributes].forEach(a => { const n = a.name.toLowerCase(), v = a.value;
       if (n === 'class' && (/^(todo|ok)( (todo|ok))?$/.test(v) || (c.tagName === 'SPAN' && /^tk-[a-z]$/.test(v)))) return;
-      if ((n === 'data-lang' || n === 'data-fix') && c.tagName === 'PRE' && /^(py|js|html|css)$/.test(v)) return;
+      if ((n === 'data-lang' || n === 'data-fix') && c.tagName === 'PRE' && /^(py|js|html|css|zelt)$/.test(v)) return;
       if (n === 'src' && c.tagName === 'IMG') return;
       if (n === 'color' && c.tagName === 'FONT' && okColor(v)) return;
       if (n === 'style') { const out = []; for (const k of ['color', 'background-color']) { const m = v.match(new RegExp('(?:^|;)\\s*' + k + ':\\s*([^;]+)', 'i')); if (m && okColor(m[1])) out.push(`${k}: ${m[1].trim()}`); } if (out.length) { c.setAttribute('style', out.join('; ')); return; } }
