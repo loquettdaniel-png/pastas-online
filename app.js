@@ -650,7 +650,7 @@ const hintOf = n => { const t = [...path(n.id), n].map(x => x.name || '').join('
 const strongPy = t => /\b(def|elif|print|input|True|False|None)\b|^\s*(if|for|while|else|try|except)\b[^{\n]*:\s*$/m.test(t) && !/[{};]\s*$/m.test(t);
 const strongJs = t => /\b(const|let|var|function|console\.\w+|document\.|alert)\b|=>|===|[{};]\s*$/m.test(t);
 const langPick = pre => pre.dataset.fix || langOf(preText(pre));
-const isZelt = t => /^\s*(site|pag|tit|sub|txt|bot|img|lnk|cx|lin|lst)\s*("|\{|#)/m.test(t) || /^\s*\.[A-Za-zÀ-ÿ_][\w-]*\s*\{[^}]*\b(fdo|cor|brd|esp|tam)\b/m.test(t) || (/^\s*[vc]\s+[A-Za-zÀ-ÿ_]\w*\s*=/m.test(t) && !/\b(const|let|var|function|def|print)\b/.test(t));
+const isZelt = t => /^\s*(site|pag|tit|sub|txt|bot|img|lnk|cx|lin|lst|top|men|car|gra|rod|etq|vid)\s*("|\{|#)/m.test(t) || /^\s*\.[A-Za-zÀ-ÿ_][\w-]*\s*\{[^}]*\b(fdo|cor|brd|esp|tam)\b/m.test(t) || (/^\s*[vc]\s+[A-Za-zÀ-ÿ_]\w*\s*=/m.test(t) && !/\b(const|let|var|function|def|print)\b/.test(t));
 function langOf(t) {
   if (pageHint === 'zelt' || isZelt(t)) return 'zelt';
   if (/^\s*(<!--|<!doctype|<\/?[a-z][\w-]*[\s>\/])/i.test(t)) return 'html';
@@ -793,7 +793,7 @@ function runCode(pre) {
     if (r.ok) doc = r.html; else { const q = s => esc(String(s)).replace(/`([^`]+)`/g, '<b>$1</b>'); doc += `<style>body{font:16px/1.5 system-ui,sans-serif;margin:16px;color:#222}.b{background:#fee2e2;border:1px solid #fca5a5;border-radius:12px;padding:14px}</style><div class="b"><b>Erro na linha ${r.error.line}:</b> ${q(r.error.t)}<p>${q(r.error.x || '')}</p></div>`; } }
   else if (lang === 'html') doc += code;
   else doc += `<style>body{font:15px/1.5 ui-monospace,Menlo,monospace;margin:12px;color:#222}.e{color:#d12}.w{color:#b60}.l{border-bottom:1px solid #eee;padding:3px 0;white-space:pre-wrap}</style><div id="o"></div><script>(()=>{const o=document.getElementById('o');const f=x=>typeof x==='object'&&x!==null?JSON.stringify(x):String(x);const w=c=>(...a)=>{const d=document.createElement('div');d.className='l '+c;d.textContent=a.map(f).join(' ');o.appendChild(d)};console.log=w('');console.info=w('');console.warn=w('w');console.error=w('e');addEventListener('error',e=>w('e')('Erro: '+e.message+(e.lineno?' (linha '+e.lineno+')':'')))})()<\/script><script>${code.replace(/<\/script/gi, '<\\/script')}<\/script>`;
-  sheet(`<div class="runh"><h3>▶ ${LN[lang]}</h3><span class="sp"></span><button class="btn soft again">↻ De novo</button><button class="ib" data-close aria-label="Fechar">✕</button></div><iframe class="runf" sandbox="allow-scripts allow-modals allow-forms allow-popups"></iframe>`, sh => {
+  sheet(`<div class="runh"><h3>▶ ${LN[lang]}</h3><span class="sp"></span><button class="btn soft again">↻ De novo</button><button class="ib" data-close aria-label="Fechar">✕</button></div><iframe class="runf" sandbox="allow-scripts allow-modals allow-forms allow-popups allow-popups-to-escape-sandbox"></iframe>`, sh => {
     sh.classList.add('tall'); const f = sh.querySelector('iframe'); const go = () => { f.srcdoc = doc + `<!--${Date.now()}-->`; }; go(); sh.querySelector('.again').onclick = go; });
 }
 let pyP = null;
