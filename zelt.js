@@ -69,6 +69,15 @@
         if (k.t === '}') { if (top) throw err(k.line, 'Tem um `}` sobrando', 'Apague essa chave, ou confira se abriu com `{` antes.'); p++; return out; }
         const st = { line: k.line, toks: [], body: null, sen: null };
         while (!['nl', ';', '{', '}', 'eof'].includes(T[p].t)) st.toks.push(T[p++]);
+        // vários estilos na mesma linha sem ";" (ex: tam 50 cen fnt grossa) viram linhas separadas
+        if (T[p].t !== '{' && st.toks[0] && st.toks[0].t === 'w' && PROPS.includes(st.toks[0].v)) {
+          let a = 0;
+          for (let j = 1; j < st.toks.length; j++) {
+            const t = st.toks[j];
+            if (t.t === 'w' && PROPS.includes(t.v) && !(j === a + 1 && st.toks[a].v === 'anim')) { out.push({ line: st.line, toks: st.toks.slice(a, j), body: null, sen: null }); a = j; }
+          }
+          st.toks = st.toks.slice(a);
+        }
         if (T[p].t === '{') {
           p++; st.body = block(false);
           let q = p; while (T[q].t === 'nl') q++;
