@@ -301,7 +301,7 @@
     if (/z-amp/.test(html)) base += `.z-amp {\n    cursor: zoom-in;\n}\n.z-luz {\n    position: fixed;\n    inset: 0;\n    z-index: 100;\n    background: rgba(0, 0, 0, 0.9);\n    display: flex;\n    align-items: center;\n    justify-content: center;\n    padding: 20px;\n    cursor: zoom-out;\n}\n.z-luz img {\n    max-width: 100%;\n    max-height: 100%;\n    border-radius: 10px;\n}\n`;
     if (/z-rol/.test(html)) base += `.z-rol {\n    opacity: 0;\n}\n`;
     if (siteMode && bigTam.length) css += `@media (max-width: 700px) {\n${bigTam.join('\n')}\n}\n`;
-    if (needMsg) base += `.zelt-msg {\n    position: fixed;\n    left: 50%;\n    top: 20px;\n    transform: translateX(-50%);\n    background: #111827;\n    color: white;\n    padding: 14px 22px;\n    border-radius: 14px;\n    box-shadow: 0 10px 30px rgba(0,0,0,0.3);\n    z-index: 99;\n}\n`;
+    if (needMsg) base += `.zelt-msg {\n    position: fixed;\n    left: 50%;\n    bottom: 24px;\n    transform: translateX(-50%);\n    max-width: 90%;\n    text-align: center;\n    animation: zelt-msg 0.25s ease-out;\n    background: #111827;\n    color: white;\n    padding: 14px 22px;\n    border-radius: 14px;\n    box-shadow: 0 10px 30px rgba(0,0,0,0.3);\n    z-index: 99;\n}\n@keyframes zelt-msg {\n    from { opacity: 0; transform: translate(-50%, 16px); }\n}\n`;
     anims.forEach(a => { base += `@keyframes ${a} {\n    ${ANIMS[a][0]}\n}\n`; });
     const helpers = [];
     helpers.push(`function zPerg(q) {\n    const r = prompt(q) ?? "";\n    return r.trim() !== "" && !isNaN(r) ? Number(r) : r;\n}`);
